@@ -1,0 +1,21 @@
+{
+    "client_id": "dobre_starter",
+    "business_name": "FlowzyAI",
+    "business_type": "SaaS / Chatbot Platform",
+    "bot_name": "FlowzyBot",
+    "plan": "starter",
+    "language": "ro",
+    "active": true,
+    "contact": {
+        "email": "contact@flowzyai.ro",
+        "phone": null
+    },
+    "schedule": null,
+    "widget_config": {
+        "primary_color": "#C94B6D",
+        "bot_avatar": "🤖",
+        "welcome_message": "Salut! 👋 Sunt FlowzyBot. Cum te pot ajuta să afli mai multe despre FlowzyAI?",
+        "placeholder": "Scrie un mesaj...",
+        "position": "right"
+    }
+}
