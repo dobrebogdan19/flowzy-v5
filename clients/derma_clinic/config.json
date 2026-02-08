@@ -1,0 +1,49 @@
+{
+    "client_id": "derma_clinic",
+    "business_name": "DermaClinic Pro",
+    "business_type": "dermatology",
+    "bot_name": "Dr. Mihaela",
+    "plan": "professional",
+    "active": true,
+    
+    "contact": {
+        "phone": "0721 456 789",
+        "email": "contact@dermaclinic.ro",
+        "address": "Bulevardul Magheru nr. 42, București, Sector 1"
+    },
+    
+    "schedule": {
+        "monday": {"start": 10, "end": 20},
+        "tuesday": {"start": 10, "end": 20},
+        "wednesday": {"start": 10, "end": 20},
+        "thursday": {"start": 10, "end": 20},
+        "friday": {"start": 10, "end": 18},
+        "saturday": {"start": 11, "end": 16},
+        "sunday": null
+    },
+    
+    "widget_config": {
+        "primary_color": "#ec4899",
+        "bot_avatar": "💆‍♀️",
+        "welcome_message": "Bună! Sunt Dr. Mihaela, asistenta virtuală a DermaClinic Pro. Vă pot ajuta cu informații despre tratamente, servicii sau să programați o consultație!",
+        "header_title": "DermaClinic Pro"
+    },
+    
+    "email_config": {
+        "smtp_host": "smtp.gmail.com",
+        "smtp_port": 587,
+        "smtp_user": "TODO_TAU_EMAIL@gmail.com",
+        "smtp_pass": "TODO_APP_PASSWORD_GOOGLE",
+        "from_email": "noreply@dermaclinic.ro"
+    },
+    
+    "email_template": {
+        "subject": "✅ Confirmare consultație - DermaClinic Pro",
+        "body": "Stimată/Stimate {client_name},\n\nVă confirmăm consultația la DermaClinic Pro.\n\n📅 Data: {date}\n🕐 Ora: {time}\n💆‍♀️ Serviciu: {service}\n📍 Adresa: Bulevardul Magheru nr. 42, București, Sector 1\n\n⚠️ IMPORTANT:\n- Veniți curat și fără machiaj (dacă e pe față)\n- Ajungeți cu 10 minute înainte\n- Aduceți actul de identitate\n\n🔔 Pentru reprogramare sau anulare: {phone}\n✉️ Email: {email}\n\nVă așteptăm!\n\nCu plăcere,\nEchipa DermaClinic Pro"
+    },
+    
+    "calendar_config": {
+        "calendar_id": "primary",
+        "google_calendar_setup": "1. Mergi pe https://myaccount.google.com/\n2. Selectează 'Google Calendar' din Manage your Google Account\n3. Pentru integrare:\n   - Descarcă credentials.json din Google Cloud Console\n   - Pune-l în folder-ul credentials/\n4. Rulează: python main.py (prima dată va cere autorizare)"
+    }
+}

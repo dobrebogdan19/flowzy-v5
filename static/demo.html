@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{BUSINESS_NAME}} - Demo Chatbot</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        :root {
+            --primary: {{PRIMARY_COLOR}};
+            --primary-dark: color-mix(in srgb, {{PRIMARY_COLOR}} 80%, black);
+        }
+        
+        body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            line-height: 1.6;
+            color: #1e293b;
+            background: #f8fafc;
+        }
+        
+        /* Header */
+        header {
+            background: linear-gradient(135deg, var(--primary) 0%, var(--primary-dark) 100%);
+            color: white;
+            padding: 80px 20px;
+            text-align: center;
+        }
+        
+        header h1 {
+            font-size: 3rem;
+            font-weight: 700;
+            margin-bottom: 16px;
+        }
+        
+        header p {
+            font-size: 1.25rem;
+            opacity: 0.9;
+            max-width: 600px;
+            margin: 0 auto;
+        }
+        
+        /* Info Banner */
+        .info-banner {
+            background: #fef3c7;
+            border-bottom: 1px solid #fbbf24;
+            padding: 16px 20px;
+            text-align: center;
+        }
+        
+        .info-banner p {
+            color: #92400e;
+            font-size: 14px;
+        }
+        
+        .info-banner strong {
+            color: #78350f;
+        }
+        
+        /* Main Content */
+        main {
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 60px 20px;
+        }
+        
+        .section-title {
+            text-align: center;
+            margin-bottom: 40px;
+        }
+        
+        .section-title h2 {
+            font-size: 2rem;
+            font-weight: 700;
+            margin-bottom: 12px;
+        }
+        
+        .section-title p {
+            color: #64748b;
+            font-size: 1.1rem;
+        }
+        
+        /* Cards Grid */
+        .cards {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+            gap: 24px;
+            margin-bottom: 60px;
+        }
+        
+        .card {
+            background: white;
+            border-radius: 16px;
+            padding: 32px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.06);
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+        
+        .card:hover {
+            transform: translateY(-4px);
+            box-shadow: 0 8px 30px rgba(0,0,0,0.1);
+        }
+        
+        .card-icon {
+            width: 56px;
+            height: 56px;
+            background: linear-gradient(135deg, var(--primary) 0%, var(--primary-dark) 100%);
+            border-radius: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 28px;
+            margin-bottom: 20px;
+        }
+        
+        .card h3 {
+            font-size: 1.25rem;
+            font-weight: 600;
+            margin-bottom: 12px;
+        }
+        
+        .card p {
+            color: #64748b;
+            font-size: 15px;
+        }
+        
+        /* Instructions */
+        .instructions {
+            background: white;
+            border-radius: 16px;
+            padding: 40px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.06);
+        }
+        
+        .instructions h3 {
+            font-size: 1.5rem;
+            margin-bottom: 24px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+        
+        .instructions ol {
+            list-style: none;
+            counter-reset: steps;
+        }
+        
+        .instructions li {
+            counter-increment: steps;
+            padding: 16px 0;
+            border-bottom: 1px solid #e2e8f0;
+            display: flex;
+            align-items: flex-start;
+            gap: 16px;
+        }
+        
+        .instructions li:last-child {
+            border-bottom: none;
+        }
+        
+        .instructions li::before {
+            content: counter(steps);
+            width: 32px;
+            height: 32px;
+            background: var(--primary);
+            color: white;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 600;
+            font-size: 14px;
+            flex-shrink: 0;
+        }
+        
+        .step-content {
+            flex: 1;
+        }
+        
+        .step-content strong {
+            display: block;
+            margin-bottom: 4px;
+        }
+        
+        .step-content span {
+            color: #64748b;
+            font-size: 14px;
+        }
+        
+        /* Footer */
+        footer {
+            background: #1e293b;
+            color: #94a3b8;
+            padding: 40px 20px;
+            text-align: center;
+        }
+        
+        footer p {
+            margin-bottom: 8px;
+        }
+        
+        footer a {
+            color: var(--primary);
+            text-decoration: none;
+        }
+        
+        /* Responsive */
+        @media (max-width: 768px) {
+            header h1 {
+                font-size: 2rem;
+            }
+            
+            header p {
+                font-size: 1rem;
+            }
+            
+            .cards {
+                grid-template-columns: 1fr;
+            }
+        }
+    </style>
+</head>
+<body>
+    <!-- Info Banner -->
+    <div class="info-banner">
+        <p>🧪 <strong>DEMO MODE</strong> - Chatbot-ul AI este în colțul din dreapta jos. Click pe bula pentru a deschide!</p>
+    </div>
+
+    <!-- Header -->
+    <header>
+        <h1>{{BUSINESS_NAME}}</h1>
+        <p>Testează asistentul nostru virtual {{BOT_NAME}} - disponibil 24/7 să răspundă la întrebările tale!</p>
+    </header>
+
+    <!-- Main Content -->
+    <main>
+        <div class="section-title">
+            <h2>Ce poate face chatbot-ul?</h2>
+            <p>{{BOT_NAME}} te poate ajuta cu următoarele:</p>
+        </div>
+
+        <div class="cards">
+            <div class="card">
+                <div class="card-icon">💬</div>
+                <h3>Răspunde la Întrebări</h3>
+                <p>Întreabă orice despre serviciile noastre, prețuri, program de lucru sau locație. Primești răspuns instant!</p>
+            </div>
+            
+            <div class="card">
+                <div class="card-icon">📋</div>
+                <h3>Informații Detaliate</h3>
+                <p>Află toate detaliile despre serviciile disponibile, echipa noastră și facilitățile oferite.</p>
+            </div>
+            
+            <div class="card">
+                <div class="card-icon">📅</div>
+                <h3>Programări</h3>
+                <p>Poți solicita o programare direct prin chat. {{BOT_NAME}} va colecta datele necesare.</p>
+            </div>
+            
+            <div class="card">
+                <div class="card-icon">🕐</div>
+                <h3>Disponibil 24/7</h3>
+                <p>Chatbot-ul este disponibil non-stop, chiar și când biroul este închis.</p>
+            </div>
+        </div>
+
+        <div class="instructions">
+            <h3>📌 Cum să testezi</h3>
+            <ol>
+                <li>
+                    <div class="step-content">
+                        <strong>Click pe bula din dreapta jos</strong>
+                        <span>Deschide fereastra de chat</span>
+                    </div>
+                </li>
+                <li>
+                    <div class="step-content">
+                        <strong>Întreabă despre servicii sau prețuri</strong>
+                        <span>Ex: "Cât costă...?", "Ce servicii oferiți?", "Care e programul?"</span>
+                    </div>
+                </li>
+                <li>
+                    <div class="step-content">
+                        <strong>Testează limitele</strong>
+                        <span>Încearcă o întrebare din afara domeniului (ex: "Cine e președintele?") - va refuza politicos</span>
+                    </div>
+                </li>
+                <li>
+                    <div class="step-content">
+                        <strong>Solicită o programare</strong>
+                        <span>Spune "Vreau să fac o programare" și urmează instrucțiunile</span>
+                    </div>
+                </li>
+            </ol>
+        </div>
+    </main>
+
+    <!-- Footer -->
+    <footer>
+        <p><strong>{{BUSINESS_NAME}}</strong></p>
+        <p>Demo powered by AI Chatbot SaaS</p>
+        <p>Client ID: <code>{{CLIENT_ID}}</code></p>
+    </footer>
+
+    <!-- WIDGET CHATBOT -->
+    <script>window.CHATBOT_API_URL = 'http://localhost:8000';</script>
+    <script src="/widget.js" data-client-id="{{CLIENT_ID}}"></script>
+</body>
+</html>

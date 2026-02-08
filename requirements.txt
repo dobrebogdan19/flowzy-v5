@@ -1,0 +1,55 @@
+# =============================================================================
+# FlowzyAI v5.0 - Production Requirements
+# =============================================================================
+
+# Web Framework
+fastapi>=0.109.0
+uvicorn[standard]>=0.27.0
+gunicorn>=21.0.0
+
+# Database
+sqlalchemy[asyncio]>=2.0.0
+aiosqlite>=0.19.0          # SQLite async driver
+asyncpg>=0.29.0            # PostgreSQL async driver
+greenlet>=3.0.0            # Required for SQLAlchemy async
+alembic>=1.13.0            # Database migrations
+
+# OpenAI
+openai>=1.12.0
+tenacity>=8.2.0            # Retry logic
+
+# Google Calendar
+google-auth-oauthlib>=1.0.0
+google-auth-httplib2>=0.2.0
+google-api-python-client>=2.100.0
+
+# Configuration & Validation
+pydantic>=2.5.0
+pydantic-settings>=2.1.0
+python-dotenv>=1.0.0
+
+# Timezone
+pytz>=2024.1
+tzdata>=2024.1             # For Windows
+
+# Utilities
+psutil>=5.9.0              # System monitoring
+
+# Production
+httptools>=0.6.0           # Faster HTTP parsing
+uvloop>=0.19.0;platform_system!="Windows"  # Faster event loop (Linux/Mac)
+
+# =============================================================================
+# Development & Testing Dependencies
+# =============================================================================
+
+# Testing
+pytest>=8.0.0
+pytest-asyncio>=0.23.0
+pytest-cov>=4.1.0          # Coverage reports
+httpx>=0.26.0              # Async test client
+
+# Code Quality (optional)
+# black>=24.0.0            # Code formatting
+# ruff>=0.2.0              # Fast linter
+# mypy>=1.8.0              # Type checking

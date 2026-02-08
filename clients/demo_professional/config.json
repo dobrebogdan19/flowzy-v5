@@ -1,0 +1,48 @@
+{
+    "client_id": "demo_professional",
+    "business_name": "Clinica Dentară Dr. Popescu",
+    "business_type": "dental",
+    "bot_name": "Ana",
+    "plan": "professional",
+    "active": true,
+    
+    "contact": {
+        "phone": "0722 123 456",
+        "email": "contact@clinicapopescu.ro",
+        "address": "Str. Victoriei nr. 15, București, Sector 1"
+    },
+    
+    "schedule": {
+        "monday": {"start": 9, "end": 19},
+        "tuesday": {"start": 9, "end": 19},
+        "wednesday": {"start": 9, "end": 19},
+        "thursday": {"start": 9, "end": 19},
+        "friday": {"start": 9, "end": 17},
+        "saturday": {"start": 10, "end": 14},
+        "sunday": null
+    },
+    
+    "widget_config": {
+        "primary_color": "#10b981",
+        "bot_avatar": "🦷",
+        "welcome_message": "Bună! Sunt Ana, asistenta virtuală a Clinicii Dr. Popescu. Vă pot ajuta cu informații despre servicii sau să faceți o programare!",
+        "header_title": "Clinica Dr. Popescu"
+    },
+    
+    "email_config": {
+        "smtp_host": "smtp.gmail.com",
+        "smtp_port": 587,
+        "smtp_user": "",
+        "smtp_pass": "",
+        "from_email": ""
+    },
+    
+    "email_template": {
+        "subject": "✅ Confirmare programare - Clinica Dentară Dr. Popescu",
+        "body": "Stimată/Stimate {client_name},\n\nVă confirmăm programarea la Clinica Dentară Dr. Popescu.\n\n📅 Data: {date}\n🕐 Ora: {time}\n🦷 Serviciu: {service}\n📍 Adresa: {address}\n\n⚠️ Vă rugăm să ajungeți cu 10 minute înainte.\n\nPentru reprogramare sau anulare: {phone}\n\nVă așteptăm!\n{business_name}"
+    },
+    
+    "calendar_config": {
+        "calendar_id": "primary"
+    }
+}

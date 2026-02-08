@@ -1,0 +1,57 @@
+# =============================================================================
+# FlowzyAI v5.0 - Git Ignore
+# =============================================================================
+
+# Environment
+.env
+.env.local
+.env.production
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+.venv/
+ENV/
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+data/*.json
+
+# Logs
+logs/
+*.log
+
+# Backups
+backups/
+
+# Credentials & Tokens
+credentials/*.pickle
+credentials/*.json
+!credentials/.gitkeep
+token_*.pickle
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Build
+dist/
+build/
+*.egg-info/
