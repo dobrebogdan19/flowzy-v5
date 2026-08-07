@@ -55,10 +55,11 @@ present form.
 
 ---
 
-## D4 — Phone number: OPEN
+## D4 — Phone number: CLOSED — see D10
 
-**Not decided.** `Appointment.customer_phone` exists as a column, is never
-collected in the flow, and is hardcoded to `None` in the booking payload.
+**Not decided** (at the time this entry was written). `Appointment.customer_phone`
+exists as a column, is never collected in the flow, and is hardcoded to `None`
+in the booking payload.
 
 Two options:
 - **Collect it.** Adds a sixth field to the flow, lengthens every booking,
@@ -68,6 +69,9 @@ Two options:
 
 **Blocks.** T3 (whether scenarios include a phone step) and BACKEND-FACTS.md.
 Decide before T3 starts.
+
+**Closed by D10.** The column is dropped, not collected — see D10 for the
+decision and reasoning.
 
 ---
 
@@ -117,6 +121,70 @@ scope for T0).
 
 **Revisit if.** A task adds an admin-facing way to manage/view client keys —
 flagged as an idea in BACKEND-STATE.md.
+
+---
+
+## D10 — Phone number is dropped, not collected
+
+**Decided.** Remove `customer_phone` from the `Appointment` model and from
+any booking payload. Instead, the final confirmation message must include
+the business's phone number with a line telling the customer to call if
+they want to reschedule or change anything.
+
+**Why.** The flow already never collected it; adding a sixth field
+lengthens every booking and adds a PII category to every policy and DPA for
+no operational gain. The bot deliberately does not modify existing
+bookings — with a single calendar and no end-customer authentication,
+letting a bot change appointments would let anyone move someone else's
+slot. Phone to reception is the correct escalation path, and it must be
+stated in the bot's own words or customers will assume the bot can do it.
+
+**Rejected.** Collecting the phone number — same reasoning as above: an
+extra field the bot can't act on anyway, for no operational gain.
+
+**Unblocks.** T3.
+
+**Note.** This requires a migration to drop the column — do NOT write it
+yet. Tracked in BACKEND-ROADMAP.md's parked list, alongside T9.
+
+---
+
+## D11 — SMTP credentials come from the client, we do not create mailboxes
+
+**Decided.** At onboarding, each client supplies either an app-specific
+password for their own mail account, or the SMTP credentials of their own
+domain mail server. We never ask for their actual account password. If a
+client genuinely cannot do this, a shared fallback is an exception, not the
+default.
+
+**Why.** Creating a Gmail per client would make us hold their credentials,
+make Google our sub-processor, hit Gmail's daily send limits by the third
+or fourth active client, and send confirmations from an address that looks
+unprofessional in a patient's inbox. Client-supplied credentials mean the
+email comes from their real address, lands in spam less often, and Google
+is not our sub-processor.
+
+**Rejected.** Provisioning a shared or per-client Gmail mailbox as the
+default — see Why. Kept only as a documented exception, not the default.
+
+**Consequence.** Client SMTP credentials are stored in our database. This
+raises the priority of T8 — these are not just tokens, they are
+credentials that would let someone send email as a clinic.
+
+---
+
+## D12 — The Google Calendar account always belongs to the client
+
+**Decided.** We never host bookings in a calendar we own.
+
+**Why.** It keeps Google as the client's provider rather than our
+sub-processor, and it means a departing client revokes our access
+themselves. We must still describe in the DPA what we write into their
+calendar — customer name, email, service, date and time — and that it is
+visible to anyone with access to that calendar.
+
+**Rejected.** Hosting bookings in a company-owned Google Calendar account —
+would make Google our sub-processor and complicate offboarding.
 
 ---
 

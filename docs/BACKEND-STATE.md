@@ -45,14 +45,16 @@ in as they are answered.
 |----------|--------|-------------|
 | Railway region for the app | ? | Dobre, dashboard |
 | Railway region for Postgres | ? | Dobre, dashboard |
-| Railway Postgres backup retention | ? | Dobre, dashboard |
+| Backups: none exist today (see FACTS section 7). Postgres backup retention becomes a question only after the paid-plan migration. | — | BACKEND-FACTS.md §7 |
+| Production DB is SQLite on an ephemeral filesystem — data is lost on every redeploy. | — | BACKEND-FACTS.md §7 |
 | Railway log retention | ? | Dobre, dashboard |
-| Real production value of `CORS_ORIGINS` | ? | Dobre, env |
+| Real production value of `CORS_ORIGINS` | **`*`** | env investigation, see BACKEND-FACTS.md §7 |
 | Does `cleanup_usage.py` actually run in prod? | ? | T7 |
 | OpenAI DPA signed? | ? | Dobre |
 | OpenAI zero-data-retention eligible? | ? | Dobre |
 | OpenAI EU data residency available on this account? | ? | Dobre |
-| SMTP: one shared Gmail or per-client credentials in practice? | ? | Dobre |
+| SMTP: one shared Gmail or per-client credentials in practice? | **Decided (D11): per-client credentials required going forward; a shared fallback is a documented exception, not the default.** Not yet audited whether any client is still on a legacy shared mailbox today. | D11 |
+| Can Railway region be changed on the current plan? | **No — free plan does not allow region selection; EU migration requires a paid plan. Launch blocker: blocks the EU-data-residency claim until the plan is upgraded.** | Dobre |
 
 ---
 

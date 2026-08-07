@@ -325,9 +325,10 @@ Small, last, cheap.
 
 | Item | Why parked |
 |------|------------|
-| Phone collection | Field exists, never populated. Decide collect-or-drop before writing tests around it. See BACKEND-DECISIONS.md D4. |
+| Drop `customer_phone` column | Decided (D10): field is dropped, not collected — confirmation message states the business phone instead. Needs a migration to drop the column; do NOT write it yet — do it alongside T9. |
 | Stripe integration | Launch blocker, different work stream |
 | Railway EU region migration | Ops task, not code |
 | OpenAI DPA / zero-data-retention | Procurement, blocks the legal text but not this roadmap |
 | Reminder emails | Not sold, not promised, not built |
 | Business tier / multi-calendar | Product, not hardening |
+| Provision `credentials/credentials.json` onto the server out of band on every fresh deploy | Deploy-time task, not code — the file is `.gitignore`d and must be manually placed on the server, or Google Calendar auth fails entirely at startup. See BACKEND-FACTS.md §7. |

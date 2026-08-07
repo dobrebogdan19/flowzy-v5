@@ -31,16 +31,21 @@ list sub-processors.
 |-------|-------------------|----------|--------|
 | Railway | Application hosting and the Postgres database — all stored data | TBD, must be confirmed and moved to EU | region unconfirmed |
 | OpenAI | Full conversation content, including anything the customer types | US | DPA unsigned; no retention/training opt-out configured |
-| Google (Calendar) | Customer name, email, service, date/time written into the event | depends on the client's own Google account | see note below |
-| Google (Gmail SMTP) | Confirmation email content and recipient address | US/EU depending on account | depends on whether SMTP is shared or per-client |
+| Google (Calendar) | Customer name, email, service, date/time written into the event | depends on the client's own Google account | client-owned, always — decided, D12 |
+| Google (Gmail SMTP) | Confirmation email content and recipient address | US/EU depending on account | client-supplied credentials required going forward — decided, D11 |
 
-**Google Calendar note.** If the calendar belongs to the client's own Google
-account, Google is *their* processor, not ours — but we write into it, so the
-DPA must describe what we write. If bookings ever land in a calendar we own,
-Google becomes our sub-processor. Confirm which it is.
+**Google Calendar note.** Decided (D12): we never host bookings in a
+calendar we own — the calendar always belongs to the client, so Google is
+*their* processor, not ours. We still write into it, so the DPA must
+describe what we write and that it's visible to anyone with access to that
+calendar.
 
-**SMTP note.** If confirmations are sent through one shared Gmail account, Google
-is our sub-processor. If each client supplies their own SMTP, it is not. Confirm.
+**SMTP note.** Decided (D11): each client supplies their own SMTP
+credentials (an app-specific password or their own domain mail server), so
+Google is not our sub-processor for outbound mail. A shared fallback is a
+documented exception, not the default. Caveat: D11 is go-forward policy —
+the live SMTP configuration of any existing client has not been audited
+against it.
 
 ---
 
@@ -123,8 +128,66 @@ Two consequences:
 - [ ] OpenAI zero-data-retention available on this account?
 - [ ] OpenAI EU data residency available? If yes, part of the "stays in the EU"
       claim may be salvageable rather than deleted. Verify, do not assume.
-- [ ] SMTP: shared or per-client in practice?
-- [ ] Calendar: client-owned account, always?
+- [x] SMTP: shared or per-client? **Decided (D11): per-client, going
+      forward.** Still open in practice: no audit yet of whether any
+      existing client is on a legacy shared mailbox.
+- [x] Calendar: client-owned account, always? **Decided (D12): yes, always
+      — we never host bookings in a calendar we own.**
 - [ ] Phone: collect or drop? (D4)
 - [ ] Final retention numbers from T7
+
+---
+
+## 7. Infrastructure & deploy facts
+
+Established by the `ENVIRONMENT`/`DEBUG`/backup/ephemeral-filesystem
+investigation. Not data-inventory facts, but they bound what any retention
+or availability claim in the legal text can honestly say.
+
+**Backups: there are currently none.** `BACKUP_ENABLED`, `BACKUP_HOUR` and
+`BACKUP_KEEP_DAYS` are declared in `app/config.py` but read by nothing —
+grepped the whole codebase, zero references outside their own declaration.
+No scheduler exists to use them; `main.py` has a literal
+`# TODO: Add scheduler for backups, reminders, etc.` sitting in the startup
+path. `scripts/backup_db.py` is the only real backup code, and it is
+manual-only — nothing in this repo invokes it automatically — and it writes
+to a local relative path (`./backups/`).
+
+**Production database: SQLite, on an ephemeral filesystem.** `init_db()`
+runs `Base.metadata.create_all()` on every boot. That's idempotent for an
+existing file, but on an ephemeral filesystem a redeploy does not preserve
+`data/flowzy.db` — the app silently boots against a brand-new, empty
+database. Every client, every appointment, every usage counter, and every
+stored Google token is gone, with no error raised anywhere.
+
+**`credentials/credentials.json` is a deploy dependency, not part of the
+codebase.** It's read at startup by the Calendar integration but is
+`.gitignore`d (only `.gitkeep` is tracked). It must be provisioned onto the
+server out of band on every fresh deploy, or Calendar auth fails entirely —
+not just token refresh, the whole integration.
+
+**`ENVIRONMENT`'s only real effect: console log format.** `"development"`
+gets colored human-readable text; anything else gets structured JSON.
+Nothing else in the codebase branches on this value in a way that changes
+behavior.
+
+**`DEBUG`'s only meaningful production effect: full SQL logging.**
+`echo=True` on the SQLAlchemy engine when set — every SQL statement
+executed gets logged.
+
+**Production env values as they stand today:**
+
+| Variable | Value | Note |
+|---|---|---|
+| `CORS_ORIGINS` | `*` | |
+| `ENVIRONMENT` | `development` | production is running with the dev log formatter |
+| `LOG_LEVEL` | `INFO` | |
+| `PLAN_STARTER_MESSAGES` | `500` | pricing page sells 2000 |
+| `PLAN_PROFESSIONAL_MESSAGES` | `2000` | pricing page sells 5000 |
+| `PLAN_BUSINESS_MESSAGES` | `10000` | |
+
+**Both the Starter and Professional message limits are wrong in
+production** — not just one. Starter enforces 500 against a sold 2000;
+Professional enforces 2000 against a sold 5000. Both are slated to be
+corrected at the paid-plan migration.
 - [ ] Real support address (currently `contact@DOMAIN_TBD`)
