@@ -23,6 +23,8 @@ ENV/
 *.sqlite3
 data/*.json
 data/*.txt
+data/*.db
+data/*.db.*
 
 # Logs
 logs/
