@@ -34,6 +34,7 @@ tzdata>=2024.1             # For Windows
 
 # Utilities
 psutil>=5.9.0              # System monitoring
+dateparser>=1.1.0          # Natural language date parsing (Romanian relative dates)
 
 # Production
 httptools>=0.6.0           # Faster HTTP parsing

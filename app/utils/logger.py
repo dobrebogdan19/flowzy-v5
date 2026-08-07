@@ -3,11 +3,12 @@ FlowzyAI v5.0 - Structured Logging
 Professional logging with file rotation, JSON format, and context
 """
 
+import io
 import logging
 import logging.handlers
 import json
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Any
 import traceback
@@ -25,7 +26,7 @@ class JSONFormatter(logging.Formatter):
     
     def format(self, record: logging.LogRecord) -> str:
         log_data = {
-            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
             "level": record.levelname,
             "logger": record.name,
             "message": record.getMessage(),
@@ -92,7 +93,7 @@ class ColoredFormatter(logging.Formatter):
         
         # Add exception if present
         if record.exc_info:
-            message += f"\n{self._formatException(record.exc_info)}"
+            message += f"\n{self.formatException(record.exc_info)}"
         
         return message
 
@@ -113,6 +114,11 @@ def setup_logging() -> logging.Logger:
     logger.handlers.clear()
     
     # Console handler (colored for development)
+    # Reconfigure stdout to UTF-8 so emoji don't crash on Windows (cp1252 default)
+    try:
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    except AttributeError:
+        pass  # not available when stdout is redirected to a file
     console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setLevel(logging.DEBUG if settings.DEBUG else logging.INFO)
     

@@ -15,7 +15,7 @@ import argparse
 import json
 import shutil
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 # Add project root to path
@@ -168,7 +168,7 @@ async def full_export() -> Path:
     json_file = backup_dir / f"flowzy_full_export_{timestamp}.json"
     
     export_data = {
-        "export_date": datetime.utcnow().isoformat(),
+        "export_date": datetime.now(timezone.utc).isoformat(),
         "version": settings.APP_VERSION,
         "clients": [],
         "appointments": [],

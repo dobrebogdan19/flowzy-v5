@@ -1,12 +1,8 @@
-"""
-FlowzyAI v5.0 - Main Application
-Production-ready FastAPI application with all integrations
-"""
-
 import os
 import asyncio
 import uuid
 import re
+import hmac
 from contextlib import asynccontextmanager
 from pathlib import Path
 from datetime import datetime
@@ -15,126 +11,115 @@ from fastapi import FastAPI, Request, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
-from fastapi.security import APIKeyHeader
-
-# Admin API Key security
-api_key_header = APIKeyHeader(name="X-Admin-Key", auto_error=False)
-
-async def verify_admin_key(api_key: str = Depends(api_key_header)):
-    """Verify API key for admin/GDPR endpoints"""
-    if not settings.ADMIN_API_KEY:
-        raise HTTPException(
-            status_code=503,
-            detail="Admin API key not configured"
-        )
-    if not api_key or api_key != settings.ADMIN_API_KEY:
-        raise HTTPException(
-            status_code=403,
-            detail="Invalid or missing admin API key"
-        )
-    return True
 
 from app.config import get_settings
+from app.auth import verify_admin_key
 from app.database import init_db, close_db, get_db_session
 from app.routers import health_router, chat_router, clients_router, appointments_router
 from app.services import sync_clients_on_startup
 from app.utils.logger import get_logger, setup_logging
 from app.middleware import RateLimitMiddleware
 
-# Initialize logging
 logger = setup_logging()
 settings = get_settings()
 
 
-# =============================================================================
-# LIFESPAN (startup/shutdown)
-# =============================================================================
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """
-    Application lifespan handler.
-    Runs on startup and shutdown.
-    """
-    # STARTUP
     logger.info("=" * 60)
     logger.info(f"🚀 {settings.APP_NAME} v{settings.APP_VERSION}")
     logger.info("=" * 60)
     logger.info(f"Environment: {settings.ENVIRONMENT}")
     logger.info(f"Debug: {settings.DEBUG}")
-    
-    # Initialize database
+
+    _warn = []
+
+    db_url = settings.DATABASE_URL
+    db_type = "postgresql" if "postgresql" in db_url or "postgres" in db_url else "sqlite"
+    logger.info(f"Database: {db_type}")
+    if db_type == "sqlite" and settings.ENVIRONMENT == "production":
+        _warn.append(
+            "DATABASE_URL is SQLite in production — data will be lost on deploy. "
+            "Set DATABASE_URL to a PostgreSQL connection string."
+        )
+
+    if not settings.ADMIN_API_KEY:
+        _warn.append(
+            "ADMIN_API_KEY is not set — GDPR endpoints (/gdpr/*) are disabled. "
+            "Set ADMIN_API_KEY to enable them."
+        )
+
+    if not settings.cors_origins_list:
+        _warn.append(
+            "CORS_ORIGINS is not set — browser-based widget embeds will be blocked "
+            "by CORS policy. Set CORS_ORIGINS to your allowed domains or '*'."
+        )
+
+    smtp_configured = bool(settings.SMTP_USER and settings.SMTP_PASS)
+    logger.info(f"Email (global SMTP): {'configured' if smtp_configured else 'not configured (per-client or mock)'}")
+
+    for warning in _warn:
+        logger.warning(f"⚠️  CONFIG WARNING: {warning}")
+
     await init_db()
-    
-    # Sync clients from folders
+
     async with get_db_session() as db:
         stats = await sync_clients_on_startup(db)
         logger.info(f"📁 Client sync: created={stats['created']}, updated={stats['updated']}")
-    
-    # Start background tasks
+
     # TODO: Add scheduler for backups, reminders, etc.
-    
-    # Start session cleanup task
+
     from app.routers.chat import cleanup_expired_sessions
     asyncio.create_task(cleanup_expired_sessions())
-    
+
     logger.info("=" * 60)
     logger.info("✅ Server ready!")
     logger.info("=" * 60)
-    
+
     yield
-    
-    # SHUTDOWN
+
     logger.info("🛑 Shutting down...")
-    
-    # Close thread pool executors
+
     try:
         from app.services.email_service import executor
         executor.shutdown(wait=True)
         logger.info("✅ Email executor shutdown")
     except Exception as e:
         logger.warning(f"Email executor shutdown warning: {e}")
-    
+
     await close_db()
     logger.info("👋 Goodbye!")
 
 
-# =============================================================================
-# CREATE APP
-# =============================================================================
-
 app = FastAPI(
     title=settings.APP_NAME,
     version=settings.APP_VERSION,
-    description="Production-ready AI Chatbot SaaS Platform",
+    description="AI Chatbot SaaS Platform",
     lifespan=lifespan
 )
 
-# =============================================================================
-# MIDDLEWARE
-# =============================================================================
-
-# Rate limiting middleware
 app.add_middleware(
     RateLimitMiddleware,
     requests_per_minute=settings.RATE_LIMIT_REQUESTS_PER_MINUTE,
     requests_per_hour=settings.RATE_LIMIT_REQUESTS_PER_HOUR
 )
 
-# CORS
+# allow_credentials=True is only safe when combined with specific origins, never with "*".
+# Pairing wildcard origins with credentials lets any site make authenticated cross-origin
+# requests. We disable credentials when the origin list is empty or contains a wildcard.
+_cors_origins = settings.cors_origins_list
+_allow_credentials = bool(_cors_origins) and "*" not in _cors_origins
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.cors_origins_list,
-    allow_credentials=True,
+    allow_origins=_cors_origins,
+    allow_credentials=_allow_credentials,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "X-Admin-Key", "X-Request-ID"],
 )
 
 
-# Request logging middleware
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
-    """Log all requests with timing and request ID for tracing"""
     import time
     start = time.time()
     request_id = request.headers.get("X-Request-ID", str(uuid.uuid4())[:8])
@@ -147,21 +132,12 @@ async def log_requests(request: Request, call_next):
     return response
 
 
-# =============================================================================
-# ROUTERS
-# =============================================================================
-
 app.include_router(health_router)
 app.include_router(chat_router)
 app.include_router(clients_router)
 app.include_router(appointments_router)
 
 
-# =============================================================================
-# STATIC FILES & DEMO
-# =============================================================================
-
-# Mount static files if exists
 static_path = Path(settings.STATIC_PATH)
 if static_path.exists():
     app.mount("/static", StaticFiles(directory=str(static_path)), name="static")
@@ -169,7 +145,6 @@ if static_path.exists():
 
 @app.get("/widget.js")
 async def widget_js():
-    """Serve widget JavaScript"""
     widget_file = static_path / "widget.js"
     if widget_file.exists():
         return FileResponse(widget_file, media_type="application/javascript")
@@ -178,28 +153,23 @@ async def widget_js():
 
 @app.get("/demo/{client_id}", response_class=HTMLResponse)
 async def demo_page(client_id: str):
-    """
-    Demo page for testing chatbot widget.
-    """
     if not re.match(r'^[a-zA-Z0-9_-]+$', client_id):
         return HTMLResponse("<h1>Invalid client ID</h1>", status_code=400)
     from app.database import AsyncSessionLocal
     from app.services import ClientService
-    
+
     async with AsyncSessionLocal() as db:
         client_svc = ClientService(db)
         client = await client_svc.get_active_client(client_id)
-        
+
         if not client:
             return HTMLResponse("<h1>Client not found</h1>", status_code=404)
-        
+
         widget = client.widget_config or {}
-        
-        # Check for custom demo.html
+
         demo_file = static_path / "demo.html"
         if demo_file.exists():
             html = demo_file.read_text(encoding='utf-8')
-            # Replace placeholders
             replacements = {
                 "{{CLIENT_ID}}": client_id,
                 "{{BUSINESS_NAME}}": client.business_name,
@@ -210,8 +180,7 @@ async def demo_page(client_id: str):
             for key, value in replacements.items():
                 html = html.replace(key, str(value))
             return HTMLResponse(html)
-        
-        # Default demo page
+
         return HTMLResponse(f"""
 <!DOCTYPE html>
 <html lang="ro">
@@ -241,19 +210,14 @@ async def demo_page(client_id: str):
     <div class="info">
         <h1>🤖 {client.business_name}</h1>
         <p>Bot: {client.bot_name}</p>
-        <p>Plan: {client.plan.upper()}</p>
         <p>Widget should appear in bottom-right corner.</p>
     </div>
-    
+
     <script src="/widget.js" data-client-id="{client_id}"></script>
 </body>
 </html>
         """)
 
-
-# =============================================================================
-# LEGAL & COMPLIANCE PAGES - Hosted on flowzyai.ro
-# =============================================================================
 
 PRIVACY_POLICY_HTML = """
 <!DOCTYPE html>
@@ -279,7 +243,7 @@ PRIVACY_POLICY_HTML = """
 
     <div class="section">
         <h2>1. Introducere</h2>
-        <p>FlowzyAI (denumit "noi", "nostru", "compania") respectă și protejează confidențialitatea dumneavoastră. 
+        <p>FlowzyAI (denumit "noi", "nostru", "compania") respectă și protejează confidențialitatea dumneavoastră.
         Această politică explică cum colectăm, folosim și protejăm informațiile dumneavoastră personale.</p>
     </div>
 
@@ -447,43 +411,30 @@ TERMS_OF_SERVICE_HTML = """
 
 @app.get("/privacy-policy", response_class=HTMLResponse)
 async def privacy_policy():
-    """Privacy policy page - Hosted on flowzyai.ro"""
     return PRIVACY_POLICY_HTML
 
 
 @app.get("/terms-of-service", response_class=HTMLResponse)
 async def terms_of_service():
-    """Terms of service page - Hosted on flowzyai.ro"""
     return TERMS_OF_SERVICE_HTML
-
-
-# =============================================================================
-# GDPR COMPLIANCE API ENDPOINTS
-# =============================================================================
 
 
 @app.get("/gdpr/data-export/{client_id}")
 async def gdpr_data_export(client_id: str, _: bool = Depends(verify_admin_key)):
-    """
-    GDPR Data Export - Export all client data
-    Requires X-Admin-Key header for authentication
-    """
+    """GDPR data export — requires X-Admin-Key"""
     from app.database import AsyncSessionLocal
     from app.services import ClientService, AppointmentService
-    
+
     async with AsyncSessionLocal() as db:
         client_svc = ClientService(db)
         appt_svc = AppointmentService(db)
-        
-        # Get client
+
         client = await client_svc.get_client(client_id)
         if not client:
             return JSONResponse({"error": "Client not found"}, status_code=404)
-        
-        # Get appointments
+
         appointments = await appt_svc.get_client_appointments(client_id)
-        
-        # Build export
+
         export_data = {
             "client": {
                 "client_id": client.client_id,
@@ -507,7 +458,7 @@ async def gdpr_data_export(client_id: str, _: bool = Depends(verify_admin_key)):
             "export_date": datetime.utcnow().isoformat(),
             "note": "This is your personal data export. Keep it safe."
         }
-        
+
         return JSONResponse(
             content=export_data,
             media_type="application/json",
@@ -518,29 +469,37 @@ async def gdpr_data_export(client_id: str, _: bool = Depends(verify_admin_key)):
 @app.delete("/gdpr/delete-customer/{client_id}/{email}")
 async def gdpr_delete_customer(client_id: str, email: str, _: bool = Depends(verify_admin_key)):
     """
-    GDPR Data Deletion - Delete customer data
-    Requires X-Admin-Key header for authentication
+    Delete all personal data for a customer (GDPR right to erasure).
+    Removes appointments and chat sessions containing the customer email.
+    Requires X-Admin-Key.
     """
     from app.database import AsyncSessionLocal
     from app.services import AppointmentService
-    
+    from app.services.session_service import SessionService
+
     async with AsyncSessionLocal() as db:
         appt_svc = AppointmentService(db)
-        
-        # Delete all appointments for this email
-        deleted_count = await appt_svc.delete_customer_data(client_id, email)
-        
-        logger.info(f"🗑️ GDPR deletion: {deleted_count} appointments deleted for {email}")
-        
+        session_svc = SessionService(db)
+
+        deleted_appointments = await appt_svc.delete_customer_data(client_id, email)
+        deleted_sessions = await session_svc.delete_customer_sessions(client_id, email)
+
+        await db.commit()
+
+        logger.info(
+            f"🗑️ GDPR deletion for {email}: "
+            f"{deleted_appointments} appointments, {deleted_sessions} sessions deleted"
+        )
+
         return JSONResponse({
             "success": True,
-            "message": f"{deleted_count} appointments deleted",
-            "note": "All personal data has been permanently removed."
+            "deleted": {
+                "appointments": deleted_appointments,
+                "chat_sessions": deleted_sessions,
+            },
+            "note": "All personal data has been permanently removed.",
         })
 
-# =============================================================================
-# ERROR HANDLERS
-# =============================================================================
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
@@ -556,13 +515,9 @@ async def global_exception_handler(request: Request, exc: Exception):
     )
 
 
-# =============================================================================
-# MAIN
-# =============================================================================
-
 if __name__ == "__main__":
     import uvicorn
-    
+
     uvicorn.run(
         "main:app",
         host="0.0.0.0",

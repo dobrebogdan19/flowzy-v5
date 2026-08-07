@@ -1,0 +1,254 @@
+# BACKEND.md — the constitution for the backend hardening work
+
+This document governs every session in this work stream. Read it first, every
+session. If something in this file contradicts your instinct, this file wins.
+If something in this file is factually wrong about the code, say so out loud and
+correct it here — do not silently work around it.
+
+---
+
+## 1. What this work stream is
+
+Making the SomehowAI backend safe to point a paying customer at.
+
+Three properties must be true and provable before the first client is onboarded:
+
+1. **Tenant isolation.** A dental practice must never be able to see another
+   practice's appointments. Not through the API, not through a guessable id,
+   not through a shared session.
+2. **Message quotas are enforced in code.** 2000 and 5000 messages/month are
+   sold on a pricing page. If the code does not enforce them, they are
+   decoration.
+3. **Data retention is a finite, implemented number.** The privacy policy must
+   state a concrete duration. If no deletion job exists, the honest answer is
+   "forever", and that answer is unacceptable.
+
+Everything in the roadmap serves one of those three, or serves the ability to
+*prove* one of those three with a test.
+
+---
+
+## 2. What this work stream is NOT
+
+- Not a feature stream. No new endpoints, no new plans, no new booking
+  capabilities, no Business tier work.
+- Not a refactor. Do not restructure services, do not rename modules, do not
+  "clean up while you're in there". Ugly code that works stays.
+- Not a rewrite. If a fix appears to require rewriting a service, stop and
+  report; the answer is almost always a smaller fix.
+- Not a performance stream. Nothing here is about speed.
+- Not a frontend/widget redesign. `static/widget.js` is touched only if a task
+  says so.
+
+---
+
+## 3. Verified system facts
+
+These were established by a read-only recon of the repo. **Treat them as true.
+Do not re-derive them.** Re-running recon burns tokens and produces the same
+answers.
+
+If you discover a fact here is wrong, correct the line, mark it `[CORRECTED
+<date>]`, and note it in BACKEND-STATE.md.
+
+### Shape
+
+- Python / FastAPI, async, single-process monolith. Entry point `main.py`.
+- `uvicorn` in dev, `gunicorn -k uvicorn.workers.UvicornWorker` in prod.
+- Railway, NIXPACKS, 1 replica. No worker, no queue, no broker.
+- Startup does: DB init, client-folder sync, hourly session-cleanup task.
+- Layout: `app/config.py`, `app/database.py`, `app/auth.py`, `app/middleware.py`,
+  `app/models/{client,appointment,usage,session}.py`,
+  `app/routers/{chat,clients,appointments,health}.py`,
+  `app/services/{ai,calendar,email,session,client,appointment}_service.py`.
+- Per-tenant config lives in `clients/{client_id}/{config.json,knowledge.txt}`,
+  synced into the DB on startup.
+
+### Data stores
+
+- SQLAlchemy async. SQLite (`sqlite+aiosqlite`) locally, PostgreSQL
+  (`postgresql+asyncpg`) in prod via `DATABASE_URL`.
+- **Consequence that matters:** `.with_for_update()` is a no-op on SQLite. The
+  double-booking guard therefore does not exist in local tests. Any test that
+  claims to prove the locking path must run on Postgres.
+
+### External services
+
+- **OpenAI** — `AsyncOpenAI`, model from `OPENAI_MODEL`, default `gpt-4o-mini`.
+  Sends system prompt + last 20 messages + current message. No retention or
+  training opt-out configured.
+- **Google Calendar** — event summary `{service} - {name}`, description contains
+  customer name, email and service. OAuth token in `client.google_token` (DB)
+  plus a local pickle.
+- **SMTP** — Gmail by default, per-client override. Credentials as plaintext
+  JSON in the DB.
+- No analytics, no error tracker, no SMS, no object storage, no external queue.
+
+### Booking state machine (the real one)
+
+`idle -> collecting -> scheduling -> done`, fixed field order
+`service -> name -> email -> day -> time`.
+
+Python short-circuits handle negation, day change, invalid email and
+confirmation without calling GPT. GPT is invoked only for genuinely novel or
+off-topic turns. **This is design intent, not an accident. Preserve it.**
+A test that causes GPT to be called during a clean booking has found a
+regression.
+
+### Known-dead paths
+
+- The `[PROGRAMARE:]` tag mechanism is dead code. GPT emitting it is logged as a
+  warning and ignored. The only creation path is a Python confirm short-circuit
+  calling `AppointmentService.create_appointment()`.
+- `CLAUDE.md` describes sessions as "in-memory, 30 min TTL". False. Sessions are
+  persisted to the same relational DB with a 1-hour TTL, cleaned hourly.
+
+Both of the above are stale docs, not bugs. They get fixed in T9.
+
+### Known defects at the start of this work stream
+
+| # | Defect | Task |
+|---|--------|------|
+| 1 | `GET /api/appointments/{client_id}`, `/today`, `/upcoming` have no authentication at all | T0 |
+| 2 | Google OAuth tokens and SMTP credentials stored plaintext, with a code comment falsely claiming encryption | T8 |
+| 3 | Raw customer messages logged at INFO level into `logs/*.log`, no rotation, no retention | T7 |
+| 4 | Appointments never deleted. `cleanup_usage.py` only purges Usage/RateLimit rows, and it is unconfirmed whether it runs at all in prod | T7 |
+| 5 | Calendar event creation can fail silently after retries; the DB appointment is kept with no calendar event and nobody is told | T6 |
+| 6 | No test drives `POST /api/chat/{client_id}` end to end | T1, T2 |
+| 7 | `data/*.txt` is not gitignored (`data/*.json` is) and those files contain conversation fragments | T9 |
+| 8 | Phone is a stored `Appointment` field that is never collected or validated — hardcoded `None` | decision pending, see BACKEND-DECISIONS.md |
+
+---
+
+## 4. Prohibited
+
+Doing any of these is a failed session, regardless of whether the code works.
+
+- Weakening, deleting, skipping or `xfail`-ing an existing test to make a suite
+  pass.
+- Changing a test's assertion to match observed behaviour without first arguing,
+  in writing, why the original assertion was wrong.
+- `except Exception: pass`, bare `except:`, or broadening an exception handler to
+  make an error stop appearing.
+- `time.sleep()` / `asyncio.sleep()` as a fix for a race or a flaky test.
+- Adding a real network call in a test. Every external boundary is faked.
+- Logging a secret, an API key, a token, or a raw customer message at any level.
+- Running a migration before showing it to me.
+- Editing files outside the task's declared scope.
+- Committing. I commit. You report.
+- Adding a dependency that is not named in the task.
+- Marking a task complete without running the acceptance checks and pasting
+  their output.
+
+---
+
+## 5. Working discipline
+
+**One task per session.** A session covers exactly one `Tn`. When it is done,
+stop. Do not start the next one because it "looks quick".
+
+**Scope is a fence, not a suggestion.** If the task says three endpoints, it is
+three endpoints. If you notice something broken outside scope, write it into
+"Findings" in BACKEND-STATE.md and keep going.
+
+**Propose before you build, where the roadmap says so.** Some tasks require me
+to approve a design decision before code is written. Those are marked
+`APPROVAL GATE` in the roadmap. Stopping at a gate is correct behaviour, not
+failure to finish.
+
+**Three strikes.** If a fix does not work after three genuine attempts, stop.
+Report what you tried, what you observed and what you now believe. Do not
+attempt a fourth variation and do not start rewriting. Parking a problem with a
+clear description is a good outcome.
+
+**Never assume the mechanism.** Check whether this repo uses Alembic, a custom
+migration runner, or raw DDL on startup, before writing a migration. Same for
+test fixtures, config loading and dependency injection.
+
+---
+
+## 6. Token discipline
+
+This project is paid for per token. Waste is a defect.
+
+- **Do not re-recon.** Section 3 is your map. Use it.
+- **Grep before you read.** `rg "with_for_update" app/` before opening files. Read
+  the function, not the module; read the module, not the directory.
+- **Do not read the whole test suite.** 314 tests exist. Open only the ones the
+  task names or that your change breaks.
+- **Do not paste code back at me.** Report `path:line-range` plus one sentence on
+  what changed. I have the repo open. The only exceptions are migrations
+  (show in full before running) and new public API surfaces.
+- **Do not summarise the codebase to me.** I wrote it, and section 3 already
+  covers it. Skip the preamble and start with what you did or what you need.
+- **Targeted tests while iterating, full suite once at the end.**
+  `pytest tests/test_x.py::TestY -q` during the loop; `pytest -q` once before
+  reporting.
+- **No parallel subagents** unless a task explicitly asks for them. Recon is
+  done. Subagents on a narrow task duplicate work and multiply cost.
+- **No plan documents.** The plan is BACKEND-ROADMAP.md. Do not write your own.
+
+---
+
+## 7. Debugging protocol
+
+When something fails:
+
+1. **Reproduce it in the smallest possible form** before changing a single line.
+   A failing test, a curl, a two-line script. If you cannot reproduce it, say so
+   and stop.
+2. **State one hypothesis out loud** before editing. "I think X because Y."
+3. **Change one thing.** Re-run. If the hypothesis was wrong, say it was wrong
+   and state the next one. Do not stack speculative fixes.
+4. **Distrust coincidence.** If a fix works and you do not know why, it is not
+   fixed. Say so.
+5. **Flaky is a bug.** A test that passes on retry is a failure, not a pass.
+   Report it; never add a retry to hide it.
+
+---
+
+## 8. Definition of done
+
+A task is done when all of these are true:
+
+- Every acceptance criterion in the roadmap is met, and the verification command
+  output is pasted in the report.
+- `pytest -q` passes with no new failures, skips or warnings introduced.
+- Nothing outside the task's declared scope was modified (`git status` output
+  pasted).
+- BACKEND-STATE.md has been updated: task status, findings, anything parked.
+- BACKEND-DECISIONS.md has an entry for any decision that was made rather than
+  followed.
+
+---
+
+## 9. End-of-session report format
+
+Fixed format. Nothing else.
+
+```
+TASK: <Tn> — <name>
+STATUS: done | blocked | partial
+
+CHANGED
+- path:lines — one sentence
+- path:lines — one sentence
+
+ACCEPTANCE
+- <criterion>: PASS/FAIL — <command output, trimmed>
+
+TESTS
+pytest -q -> <n passed, n failed, n skipped>
+
+GIT STATUS
+<paste>
+
+FINDINGS (out of scope, not fixed)
+- ...
+
+DECISIONS MADE
+- ...
+
+BLOCKED ON
+- ...
+```

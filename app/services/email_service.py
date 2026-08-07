@@ -1,8 +1,3 @@
-"""
-FlowzyAI v5.0 - Email Service
-Handles email sending with retry logic and templates
-"""
-
 import re
 import smtplib
 import asyncio
@@ -11,11 +6,9 @@ from email.mime.multipart import MIMEMultipart
 from typing import Optional
 from concurrent.futures import ThreadPoolExecutor
 
-# Email validation regex
 EMAIL_REGEX = re.compile(r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$')
 
 def is_valid_email(email: str) -> bool:
-    """Validate email format"""
     return bool(email and EMAIL_REGEX.match(email))
 
 from tenacity import retry, stop_after_attempt, wait_exponential
@@ -32,14 +25,6 @@ executor = ThreadPoolExecutor(max_workers=2)
 
 
 class EmailService:
-    """
-    Service for sending emails.
-    Handles:
-    - SMTP connection with retry logic
-    - Template-based emails
-    - Fallback to mock mode if not configured
-    """
-    
     def __init__(self, client: Client):
         self.client = client
         self.client_id = client.client_id
@@ -49,8 +34,7 @@ class EmailService:
         contact = client.contact or {}
         self.phone = contact.get("phone", "")
         self.address = contact.get("address", "")
-        
-        # Get email config (from client or global settings)
+
         email_config = client.email_config or {}
         self.host = email_config.get("smtp_host") or settings.SMTP_HOST
         self.port = int(email_config.get("smtp_port") or settings.SMTP_PORT)
@@ -58,10 +42,7 @@ class EmailService:
         self.password = email_config.get("smtp_pass") or settings.SMTP_PASS
         self.from_email = email_config.get("from_email") or self.user
         
-        # Email template
         self.template = client.email_template or {}
-        
-        # Check if email is configured
         self.enabled = bool(self.user and self.password)
         
         if not self.enabled:
@@ -70,7 +51,6 @@ class EmailService:
             )
     
     def _build_body(self, appointment_data: dict) -> str:
-        """Build email body from template or default"""
         template_body = self.template.get("body")
         
         if template_body:
@@ -103,7 +83,6 @@ Vă așteptăm!
 {self.business_name}"""
     
     def _send_email_sync(self, to: str, subject: str, body: str) -> bool:
-        """Synchronous email sending (runs in thread pool)"""
         try:
             msg = MIMEMultipart()
             msg['From'] = f"{self.business_name} <{self.from_email}>"
@@ -133,15 +112,6 @@ Vă așteptăm!
         wait=wait_exponential(multiplier=1, min=1, max=10)
     )
     async def send_confirmation(self, appointment_data: dict) -> bool:
-        """
-        Send appointment confirmation email.
-        
-        Args:
-            appointment_data: Dict with customer_name, customer_email, service, date, time
-        
-        Returns:
-            True if sent successfully, False otherwise
-        """
         to = appointment_data.get('customer_email', '')
         
         if not is_valid_email(to):
@@ -150,16 +120,15 @@ Vă așteptăm!
         
         if not self.enabled:
             logger.info(f"📧 [{self.client_id}] [MOCK] Email to {to}")
-            return True  # Mock success
-        
+            return True
+
         subject = self.template.get(
             "subject",
             f"✅ Confirmare programare - {self.business_name}"
         )
         body = self._build_body(appointment_data)
         
-        # Run in thread pool to avoid blocking
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         success = await loop.run_in_executor(
             executor,
             lambda: self._send_email_sync(to, subject, body)
@@ -171,15 +140,6 @@ Vă așteptăm!
         return success
     
     async def send_reminder(self, appointment: Appointment) -> bool:
-        """
-        Send appointment reminder email.
-        
-        Args:
-            appointment: Appointment model instance
-        
-        Returns:
-            True if sent successfully
-        """
         if not appointment.customer_email:
             return False
         
@@ -202,7 +162,7 @@ Vă așteptăm!
             logger.info(f"📧 [MOCK] Reminder to {appointment.customer_email}")
             return True
         
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
             executor,
             lambda: self._send_email_sync(appointment.customer_email, subject, body)
@@ -210,5 +170,4 @@ Vă așteptăm!
 
 
 def get_email_service(client: Client) -> EmailService:
-    """Factory function to get email service for a client"""
     return EmailService(client)

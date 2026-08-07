@@ -6,7 +6,7 @@ Centralized configuration with validation and environment variables
 import os
 from pathlib import Path
 from typing import Optional
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import field_validator
 from functools import lru_cache
 
@@ -59,7 +59,6 @@ class Settings(BaseSettings):
     SMTP_PORT: int = 587
     SMTP_USER: str = ""
     SMTP_PASS: str = ""
-    EMAIL_FROM: str = ""
     EMAIL_MAX_RETRIES: int = 3
     
     # ==========================================================================
@@ -72,11 +71,11 @@ class Settings(BaseSettings):
     # ==========================================================================
     # PLANS CONFIGURATION
     # ==========================================================================
-    PLAN_STARTER_MESSAGES: int = 500
+    PLAN_STARTER_MESSAGES: int = 2000
     PLAN_STARTER_TOKENS: int = 500
     PLAN_STARTER_PRICE: int = 69
-    
-    PLAN_PROFESSIONAL_MESSAGES: int = 2000
+
+    PLAN_PROFESSIONAL_MESSAGES: int = 5000
     PLAN_PROFESSIONAL_TOKENS: int = 700
     PLAN_PROFESSIONAL_PRICE: int = 129
     
@@ -114,8 +113,7 @@ class Settings(BaseSettings):
     # SECURITY
     # ==========================================================================
     CORS_ORIGINS: str = ""  # Comma-separated list or "*" for all
-    API_KEY_HEADER: str = "X-API-Key"  # For future API authentication
-    ADMIN_API_KEY: str = ""  # Required for GDPR endpoints
+    ADMIN_API_KEY: str = ""  # Required for GDPR and admin endpoints
     
     @field_validator('OPENAI_API_KEY')
     @classmethod
@@ -158,10 +156,11 @@ class Settings(BaseSettings):
             return ["*"]
         return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
     
-    class Config:
-        env_file = ".env"
-        env_file_encoding = "utf-8"
-        case_sensitive = True
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=True,
+    )
 
 
 @lru_cache()

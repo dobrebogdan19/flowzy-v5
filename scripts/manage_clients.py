@@ -17,7 +17,7 @@ import asyncio
 import argparse
 import sys
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -79,7 +79,7 @@ async def show_client(client_id: str):
             print(f"\n📞 Contact: {client.contact.get('phone', 'N/A')} | {client.contact.get('email', 'N/A')}")
         
         # Get current usage
-        period = datetime.utcnow().strftime("%Y-%m")
+        period = datetime.now(timezone.utc).strftime("%Y-%m")
         result = await session.execute(
             select(Usage).where(Usage.client_id == client_id, Usage.period == period)
         )

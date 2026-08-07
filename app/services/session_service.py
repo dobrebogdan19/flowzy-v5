@@ -1,12 +1,8 @@
-"""
-FlowzyAI v5.0 - Session Service
-Persistent session management via PostgreSQL
-"""
-
 from datetime import datetime, timedelta
 from typing import Optional, List, Tuple
 from sqlalchemy import select, delete
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.models.session import ChatSession
 from app.utils.logger import get_logger
@@ -15,6 +11,28 @@ logger = get_logger(__name__)
 
 SESSION_TTL_HOURS = 1
 MAX_MESSAGES_PER_SESSION = 20
+
+DEFAULT_BOOKING_STATE = {
+    "phase": "idle",
+    "service": None,
+    "name": None,
+    "email": None,
+    "day": None,
+    "day_name": None,
+    "day_slots": [],
+    "time": None,
+    "proposed_time": None,
+    "awaiting_field": None,
+    "awaiting_booking_confirm": False,
+}
+
+
+def get_booking_state(history: list) -> dict:
+    """Extract booking state from session history (last system_state entry)."""
+    for msg in reversed(history):
+        if msg.get("role") == "system_state":
+            return dict(msg.get("content", DEFAULT_BOOKING_STATE))
+    return dict(DEFAULT_BOOKING_STATE)
 
 
 class SessionService:
@@ -44,7 +62,8 @@ class SessionService:
         await self.db.flush()
         return new_session.session_id, []
 
-    async def save_messages(self, session_id: str, user_msg: str, ai_msg: str):
+    async def save_messages(self, session_id: str, user_msg: str, ai_msg: str,
+                            booking_state: Optional[dict] = None):
         result = await self.db.execute(
             select(ChatSession).where(ChatSession.session_id == session_id)
         )
@@ -53,12 +72,62 @@ class SessionService:
             return
 
         messages = session.messages or []
+        # Remove previous system_state entries to keep only latest
+        messages = [m for m in messages if m.get("role") != "system_state"]
         messages.append({"role": "user", "content": user_msg})
         messages.append({"role": "assistant", "content": ai_msg})
+        if booking_state is not None:
+            messages.append({"role": "system_state", "content": booking_state})
         session.messages = messages[-MAX_MESSAGES_PER_SESSION:]
+        flag_modified(session, "messages")
         session.updated_at = datetime.utcnow()
         session.expires_at = ChatSession.default_expiry()
         await self.db.flush()
+
+    async def tag_session_email(self, session_id: str, email: str) -> None:
+        """Store customer email tag in session for GDPR erasure support."""
+        result = await self.db.execute(
+            select(ChatSession).where(ChatSession.session_id == session_id)
+        )
+        session = result.scalar_one_or_none()
+        if not session:
+            return
+        messages = session.messages or []
+        # Remove previous email_tag entries, keep only latest
+        messages = [m for m in messages if m.get("role") != "email_tag"]
+        messages.append({"role": "email_tag", "content": email.lower()})
+        session.messages = messages[-MAX_MESSAGES_PER_SESSION:]
+        flag_modified(session, "messages")
+        session.updated_at = datetime.utcnow()
+        await self.db.flush()
+
+    async def delete_customer_sessions(self, client_id: str, customer_email: str) -> int:
+        """
+        GDPR right-to-erasure: deletes sessions containing the customer email.
+        Filters in Python because the JSON column needs to work across SQLite and PG.
+        """
+        result = await self.db.execute(
+            select(ChatSession).where(ChatSession.client_id == client_id)
+        )
+        sessions = result.scalars().all()
+
+        email_lower = customer_email.lower()
+        deleted = 0
+        for session in sessions:
+            messages = session.messages or []
+            parts = []
+            for m in messages:
+                c = m.get("content", "")
+                parts.append(c if isinstance(c, str) else "")
+            content = " ".join(parts).lower()
+            if email_lower in content:
+                await self.db.delete(session)
+                deleted += 1
+
+        if deleted:
+            await self.db.flush()
+
+        return deleted
 
     async def cleanup_expired(self) -> int:
         result = await self.db.execute(

@@ -13,7 +13,7 @@ Usage:
 import asyncio
 import argparse
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # Add project root to path
@@ -60,7 +60,7 @@ async def cleanup_old_usage(days: int = 90, dry_run: bool = False):
         days: Delete records older than this many days
         dry_run: If True, only show what would be deleted
     """
-    cutoff_date = datetime.utcnow() - timedelta(days=days)
+    cutoff_date = datetime.now(timezone.utc) - timedelta(days=days)
     cutoff_period = cutoff_date.strftime("%Y-%m")
     
     print(f"\n🔍 Looking for usage records before {cutoff_period}...")
@@ -130,7 +130,7 @@ async def reset_monthly_usage(client_id: str = None, dry_run: bool = False):
         client_id: Specific client to reset, or None for all
         dry_run: If True, only show what would be reset
     """
-    current_period = datetime.utcnow().strftime("%Y-%m")
+    current_period = datetime.now(timezone.utc).strftime("%Y-%m")
     
     print(f"\n🔍 Resetting usage for period {current_period}...")
     
@@ -190,7 +190,7 @@ async def show_usage_report():
             print(f"{row.period:<10} {row.client_count:<10} {row.total_messages:<12} {row.total_appointments:<15} {row.total_emails}")
         
         # Get top clients
-        current_period = datetime.utcnow().strftime("%Y-%m")
+        current_period = datetime.now(timezone.utc).strftime("%Y-%m")
         result = await session.execute(
             select(Usage)
             .where(Usage.period == current_period)

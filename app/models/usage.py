@@ -5,7 +5,7 @@ Database model for tracking client usage (messages, appointments, emails)
 
 from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Index
 from sqlalchemy.orm import relationship
-from datetime import datetime
+from datetime import datetime, timezone
 
 from app.database import Base
 
@@ -33,8 +33,8 @@ class Usage(Base):
     emails_count = Column(Integer, default=0)
     
     # Metadata
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), onupdate=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
     
     # Relationship
     client = relationship("Client", back_populates="usages")
@@ -50,7 +50,7 @@ class Usage(Base):
     @classmethod
     def current_period(cls) -> str:
         """Get current period string (YYYY-MM)"""
-        return datetime.utcnow().strftime("%Y-%m")
+        return datetime.now(timezone.utc).strftime("%Y-%m")
     
     def to_dict(self) -> dict:
         """Convert to dictionary for API responses"""

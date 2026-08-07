@@ -13,7 +13,7 @@ import asyncio
 import argparse
 import sys
 from pathlib import Path
-from datetime import datetime, timedelta, date, time
+from datetime import datetime, timedelta, date, time, timezone
 
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -257,7 +257,7 @@ async def create_demo_usage(session, client: Client):
     """Create demo usage data for a client"""
     usage = Usage(
         client_id=client.client_id,
-        period=datetime.utcnow().strftime("%Y-%m"),
+        period=datetime.now(timezone.utc).strftime("%Y-%m"),
         messages_count=42,
         appointments_count=5,
         emails_count=5

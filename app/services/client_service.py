@@ -4,6 +4,7 @@ Handles client management, folder sync, and configuration
 """
 
 import json
+import secrets
 from pathlib import Path
 from typing import Optional, List
 from datetime import datetime
@@ -72,7 +73,9 @@ class ClientService:
             email_config=client_data.get("email_config"),
             email_template=client_data.get("email_template"),
             calendar_config=client_data.get("calendar_config"),
-            knowledge_base=client_data.get("knowledge_base", "")
+            knowledge_base=client_data.get("knowledge_base", ""),
+            service_durations=client_data.get("service_durations"),
+            slot_duration_minutes=client_data.get("slot_duration_minutes")
         )
         
         self.db.add(client)
@@ -156,7 +159,7 @@ class ClientService:
                 
                 if existing:
                     # Update existing client
-                    await self.update_client(client_id, {
+                    updates = {
                         "business_name": config.get("business_name", existing.business_name),
                         "business_type": config.get("business_type", existing.business_type),
                         "bot_name": config.get("bot_name", existing.bot_name),
@@ -168,8 +171,15 @@ class ClientService:
                         "email_config": config.get("email_config", existing.email_config),
                         "email_template": config.get("email_template", existing.email_template),
                         "calendar_config": config.get("calendar_config", existing.calendar_config),
-                        "knowledge_base": knowledge or existing.knowledge_base
-                    })
+                        "knowledge_base": knowledge or existing.knowledge_base,
+                        "service_durations": config.get("service_durations", existing.service_durations),
+                        "slot_duration_minutes": config.get("slot_duration_minutes", existing.slot_duration_minutes)
+                    }
+                    # Backfill a key for clients that predate api_key, without
+                    # ever overwriting one that already exists.
+                    if not existing.api_key:
+                        updates["api_key"] = secrets.token_urlsafe(32)
+                    await self.update_client(client_id, updates)
                     stats["updated"] += 1
                     logger.info(f"🔄 Updated client from folder: {client_id}")
                 else:

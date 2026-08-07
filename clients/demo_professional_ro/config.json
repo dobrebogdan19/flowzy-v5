@@ -1,0 +1,65 @@
+{
+  "client_id": "demo_professional_ro",
+  "business_name": "DentPlus Clinic",
+  "business_type": "dental",
+  "bot_name": "Ana",
+  "plan": "professional",
+  "active": true,
+  "slot_duration_minutes": 30,
+  "service_durations": {
+    "consultatie": 30,
+    "consultatie de urgenta": 30,
+    "detartraj": 45,
+    "detartraj ultrasonic": 60,
+    "albire profesionala": 90,
+    "plomba simpla": 45,
+    "plomba medie": 60,
+    "extractie simpla": 30,
+    "tratament de canal": 90,
+    "coroana ceramica": 60,
+    "implant dentar": 120
+  },
+  "contact": {
+    "phone": "0721 234 567",
+    "email": "contact@dentplus.ro",
+    "address": "Str. Victoriei 45, Sector 1, București"
+  },
+  "schedule": {
+    "monday":    {"open": "09:00", "close": "19:00"},
+    "tuesday":   {"open": "09:00", "close": "19:00"},
+    "wednesday": {"open": "09:00", "close": "19:00"},
+    "thursday":  {"open": "09:00", "close": "19:00"},
+    "friday":    {"open": "09:00", "close": "17:00"},
+    "saturday":  {"open": "10:00", "close": "14:00"},
+    "sunday": null
+  },
+  "widget_config": {
+    "language": "ro",
+    "tone": "friendly",
+    "primary_color": "#2563eb",
+    "bot_avatar": "🦷",
+    "header_title": "DentPlus Clinic — Asistent Virtual",
+    "welcome_message": "Bună! 😊 Sunt Ana, asistentul virtual DentPlus. Cu ce te pot ajuta?",
+    "greeting_template": "Bună! 😊 Sunt {bot_name} de la {business_name}. Cu ce te pot ajuta azi?",
+    "confirmation_message": "✅ Gata, {name}! Te așteptăm pentru {service} pe {date} la ora {time}. Vei primi un email cu detaliile!",
+    "offtopic_message": "Hmm, eu știu doar despre {business_name}! 😊 Întreabă-mă de servicii, prețuri sau programări.",
+    "placeholder": "Scrie un mesaj...",
+    "position": "right"
+  },
+  "email_config": {
+    "smtp_host": "smtp.gmail.com",
+    "smtp_port": 587,
+    "smtp_user": "",
+    "smtp_pass": "",
+    "from_email": ""
+  },
+  "email_template": {
+    "subject": "✅ Confirmare programare - DentPlus Clinic",
+    "body": "Dragă {client_name},\n\nÎți confirmăm programarea la DentPlus Clinic.\n\n📅 Data: {date}\n🕐 Ora: {time}\n🦷 Serviciu: {service}\n📍 Adresă: {address}\n\n⚠️ Te rugăm să ajungi cu 10 minute înainte.\nAnulare/reprogramare: {phone}\n\nTe așteptăm!\nEchipa DentPlus Clinic"
+  },
+  "calendar_config": {
+    "calendar_id": "primary",
+    "event_title_template": "{service} - {name}",
+    "event_description_template": "Client: {name}\nEmail: {email}\nServiciu: {service}\nDurata: {duration} min\nTelefon: {phone}\n\nProgramat prin FlowzyAI"
+  }
+}

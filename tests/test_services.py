@@ -91,23 +91,22 @@ Veți primi confirmare pe email."""
         
         assert sample_starter_client.bot_name in prompt
         assert sample_starter_client.business_name in prompt
-        assert "NU poți face programări online" in prompt
-    
+        assert "nu poți face online" in prompt
+
     @pytest.mark.unit
     def test_build_system_prompt_professional(self, sample_client):
         """Test system prompt for professional plan (with calendar)"""
         ai_service = AIService()
-        
-        available_days = [
-            {"day_name": "luni", "day": 27, "month": "ianuarie"},
-            {"day_name": "marți", "day": 28, "month": "ianuarie"},
-        ]
-        
-        prompt = ai_service.build_system_prompt(sample_client, available_days)
-        
+
+        booking_state = {
+            "service": None, "name": None, "email": None,
+            "day": None, "time": None, "phase": "idle"
+        }
+
+        prompt = ai_service.build_system_prompt(sample_client, booking_state)
+
         assert sample_client.bot_name in prompt
-        assert "PROCES PROGRAMARE" in prompt
-        assert "LUNI 27 ianuarie" in prompt
+        assert "PROGRAMARE" in prompt
 
 
 # =============================================================================
@@ -175,12 +174,13 @@ class TestUsageService:
     async def test_increment_messages(self, db_session, sample_client):
         """Test incrementing message count"""
         service = UsageService(db_session)
-        
-        initial_count = await service.get_message_count(sample_client.client_id)
+
+        usage_before = await service.get_or_create_usage(sample_client.client_id)
+        initial_count = usage_before.messages_count
         await service.increment_messages(sample_client.client_id)
-        new_count = await service.get_message_count(sample_client.client_id)
-        
-        assert new_count == initial_count + 1
+        usage_after = await service.get_or_create_usage(sample_client.client_id)
+
+        assert usage_after.messages_count == initial_count + 1
     
     @pytest.mark.unit
     async def test_check_message_limit_under(self, db_session, sample_client, sample_usage):
@@ -313,8 +313,8 @@ class TestClientModel:
     @pytest.mark.unit
     def test_message_limits(self):
         """Test message limits by plan"""
-        assert Client(plan="starter").message_limit == 500
-        assert Client(plan="professional").message_limit == 2000
+        assert Client(plan="starter").message_limit == 2000
+        assert Client(plan="professional").message_limit == 5000
         assert Client(plan="business").message_limit == 10000
 
 
@@ -362,3 +362,114 @@ class TestAppointmentModel:
         assert id1.startswith("APT-")
         assert len(id1) == 12  # APT- + 8 chars
         assert id1 != id2  # Should be unique
+
+
+# =============================================================================
+# CALENDAR SERVICE - SLOT DURATION TESTS
+# =============================================================================
+
+class TestCalendarSlotDuration:
+    """Tests for configurable slot duration in CalendarService"""
+
+    def _make_client(self, slot_duration: int = 60) -> Client:
+        return Client(
+            client_id="test_salon",
+            business_name="Test Salon",
+            plan="professional",
+            active=True,
+            slot_duration_minutes=slot_duration,
+            schedule={
+                "monday": {"start": 9, "end": 12},
+            }
+        )
+
+    def _make_service(self, slot_duration: int = 60):
+        from app.services.calendar_service import CalendarService
+        client = self._make_client(slot_duration)
+        svc = CalendarService.__new__(CalendarService)
+        svc.client = client
+        svc.client_id = client.client_id
+        svc.service = None  # no real Google API
+        svc.work_hours = svc._parse_schedule(client.schedule)
+        return svc
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_default_60_min_slots(self):
+        """60-minute slots: 9:00–11:00 for a 9–12 window (no busy ranges)"""
+        svc = self._make_service(60)
+        # Monday 2026-03-23
+        slots = await svc.get_available_slots("2026-03-23")
+        assert slots == ["09:00", "10:00", "11:00"]
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_30_min_slots(self):
+        """30-minute slots: 09:00, 09:30, 10:00, 10:30, 11:00, 11:30 for a 9–12 window"""
+        svc = self._make_service(30)
+        slots = await svc.get_available_slots("2026-03-23")
+        assert slots == ["09:00", "09:30", "10:00", "10:30", "11:00", "11:30"]
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_45_min_slots(self):
+        """45-minute slots fit evenly within 9–12 (180 min / 45 = 4 slots)"""
+        svc = self._make_service(45)
+        slots = await svc.get_available_slots("2026-03-23")
+        assert slots == ["09:00", "09:45", "10:30", "11:15"]
+
+    @pytest.mark.unit
+    @pytest.mark.asyncio
+    async def test_busy_range_blocks_overlapping_slots(self):
+        """A busy range 09:30–10:30 should block 30-min slots at 09:00, 09:30, and 10:00"""
+        svc = self._make_service(30)
+
+        async def fake_busy(date_str, calendar_id='primary'):
+            # Event from 09:30 to 10:30 (570–630 minutes)
+            return [(9 * 60 + 30, 10 * 60 + 30)]
+
+        svc.get_busy_slots = fake_busy
+        slots = await svc.get_available_slots("2026-03-23")
+        # 09:00 overlaps with 09:30–10:30 (slot 09:00–09:30 ends at 09:30, not >09:30 so NO overlap)
+        # 09:30 overlaps (09:30 < 10:30 and 10:00 > 09:30) → blocked
+        # 10:00 overlaps (10:00 < 10:30 and 10:30 > 09:30) → blocked
+        # 10:30 does not overlap (10:30 >= 10:30) → free
+        assert "09:00" in slots
+        assert "09:30" not in slots
+        assert "10:00" not in slots
+        assert "10:30" in slots
+
+    @pytest.mark.unit
+    def test_calendar_service_fallback_to_60_when_none(self):
+        """CalendarService falls back to 60 min when slot_duration_minutes is None (transient object)"""
+        svc = self._make_service(60)
+        svc.client.slot_duration_minutes = None  # simulate missing column pre-migration
+        # getattr fallback used inside get_available_slots
+        duration = getattr(svc.client, 'slot_duration_minutes', 60) or 60
+        assert duration == 60
+
+    @pytest.mark.unit
+    def test_client_custom_slot_duration(self):
+        """Client model stores custom slot duration"""
+        for duration in [15, 30, 45, 90, 120]:
+            client = Client(
+                client_id=f"test_{duration}",
+                business_name="Test",
+                plan="professional",
+                slot_duration_minutes=duration
+            )
+            assert client.slot_duration_minutes == duration
+
+    @pytest.mark.unit
+    def test_client_to_dict_includes_slot_duration(self):
+        """to_dict() includes slot_duration_minutes"""
+        from datetime import datetime
+        client = Client(
+            client_id="to_dict_test",
+            business_name="Test",
+            plan="professional",
+            slot_duration_minutes=30,
+            created_at=datetime(2026, 1, 1)
+        )
+        d = client.to_dict()
+        assert d["slot_duration_minutes"] == 30

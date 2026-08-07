@@ -1,0 +1,30 @@
+{
+  "client_id": "demo_starter_ro",
+  "business_name": "Salon Demo FlowzyAI",
+  "business_type": "beauty",
+  "bot_name": "Asistenta AI",
+  "plan": "starter",
+  "slot_duration_minutes": 60,
+  "active": true,
+  "schedule": {
+    "monday": {"open": "09:00", "close": "19:00"},
+    "tuesday": {"open": "09:00", "close": "19:00"},
+    "wednesday": {"open": "09:00", "close": "19:00"},
+    "thursday": {"open": "09:00", "close": "19:00"},
+    "friday": {"open": "09:00", "close": "18:00"},
+    "saturday": {"open": "10:00", "close": "16:00"},
+    "sunday": null
+  },
+  "widget_config": {
+    "primary_color": "#6C63FF",
+    "bot_avatar": "💅",
+    "welcome_message": "Bună! Sunt asistenta virtuală a Salon Demo. Cu ce te pot ajuta?",
+    "header_title": "Salon Demo — Asistentă AI",
+    "language": "ro"
+  },
+  "contact": {
+    "phone": "0721 000 000",
+    "email": "demo@flowzyai.ro",
+    "address": "Str. Exemplu nr. 1, București"
+  }
+}

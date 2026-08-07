@@ -5,7 +5,7 @@ Shared fixtures for all tests
 
 import os
 import asyncio
-from datetime import datetime, date, time
+from datetime import datetime, date, time, timezone
 from typing import AsyncGenerator, Generator
 
 import pytest
@@ -18,6 +18,11 @@ os.environ["ENVIRONMENT"] = "testing"
 os.environ["DEBUG"] = "true"
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///./data/test_flowzy.db"
 os.environ["OPENAI_API_KEY"] = "sk-test-fake-key-for-testing-only-12345"
+os.environ["ADMIN_API_KEY"] = "test-admin-key-123"
+os.environ["RATE_LIMIT_REQUESTS_PER_MINUTE"] = "10000"
+os.environ["RATE_LIMIT_REQUESTS_PER_HOUR"] = "100000"
+
+TEST_ADMIN_KEY = "test-admin-key-123"
 
 from app.database import Base, get_db
 from app.models import Client, Appointment, Usage, AppointmentStatus
@@ -201,7 +206,7 @@ async def sample_usage(db_session: AsyncSession, sample_client: Client) -> Usage
     """Create sample usage data for testing"""
     usage = Usage(
         client_id=sample_client.client_id,
-        period=datetime.utcnow().strftime("%Y-%m"),
+        period=datetime.now(timezone.utc).strftime("%Y-%m"),
         messages_count=50,
         appointments_count=5,
         emails_count=3

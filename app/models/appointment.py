@@ -5,7 +5,7 @@ Database model for appointments/bookings
 
 from sqlalchemy import Column, Integer, String, DateTime, Date, Time, ForeignKey, Text, Enum, Index
 from sqlalchemy.orm import relationship
-from datetime import datetime, date, time
+from datetime import datetime, date, time, timezone
 import enum
 
 from app.database import Base
@@ -65,8 +65,8 @@ class Appointment(Base):
     session_id = Column(String(100), nullable=True)
     
     # Metadata
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), onupdate=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
     
     # Relationship
     client = relationship("Client", back_populates="appointments")

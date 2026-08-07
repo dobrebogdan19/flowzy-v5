@@ -22,19 +22,9 @@
         return;
     }
 
-    // Safe localStorage helpers (for incognito mode compatibility)
-    function safeGetItem(key) {
-        try { return localStorage.getItem(key); } 
-        catch { return null; }
-    }
-
-    function safeSetItem(key, value) {
-        try { localStorage.setItem(key, value); } 
-        catch { /* Ignore - incognito mode */ }
-    }
-
-    // State
-    let sessionId = safeGetItem(`chatbot_${CLIENT_ID}_session`) || null;
+    // State — session_id is kept in memory only (intentionally not persisted).
+    // Each page load starts a fresh conversation with no history from previous visits.
+    let sessionId = null;
     let config = null;
     let isOpen = false;
     let isLoading = false;
@@ -71,7 +61,6 @@
             const data = await res.json();
             if (data.session_id) {
                 sessionId = data.session_id;
-                safeSetItem(`chatbot_${CLIENT_ID}_session`, sessionId);
             }
             return data;
         } catch (e) {

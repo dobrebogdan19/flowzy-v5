@@ -1,0 +1,184 @@
+DEMO DENTAL PRACTICE FLOWZYAI
+==============================
+
+Welcome to Demo Dental Practice FlowzyAI — a modern NHS and private dental practice in London, equipped with the latest digital dental technology. We offer a full range of dental services for the whole family, with 30-minute appointment slots.
+
+SERVICES AND PRICES (GBP)
+===========================
+
+CONSULTATIONS:
+- New patient examination (private): £60
+- Check-up (existing patient): £45
+- Emergency appointment: £85
+- Implant consultation (incl. CBCT scan): £120
+- Orthodontic consultation: £95
+
+PREVENTIVE CARE:
+- Scale and polish (private): £75
+- Full mouth ultrasonic scale: £95
+- Air-flow stain removal: £80
+- Fluoride treatment (adults): £35
+- Fissure sealants (per tooth): £45
+- Oral hygiene session + instruction: £55
+
+FILLINGS:
+- 1-surface composite filling: £90
+- 2-3 surface composite filling: £120-160
+- Complex composite filling (4+ surfaces): £180-240
+- Temporary filling: £45
+- Amalgam removal and replacement: £120-180
+
+ROOT CANAL TREATMENT (ENDODONTICS):
+- Single-rooted tooth (incisor, canine): £350
+- Two-rooted tooth (premolar): £450
+- Multi-rooted tooth (molar): £550-750
+- Root canal retreatment: £600-900
+
+CROWNS AND BRIDGES:
+- Porcelain-fused-to-metal crown: £550
+- Full zirconia crown: £750-950
+- Temporary crown: £90
+- Inlay / onlay (ceramic): £450-700
+- Bridge (per unit): £600-950
+
+EXTRACTIONS:
+- Simple extraction: £95
+- Surgical extraction: £180-300
+- Wisdom tooth (erupted): £180
+- Wisdom tooth (impacted / partially erupted): £300-500
+- Stitches: included in extraction price
+
+TEETH WHITENING:
+- In-chair whitening (Zoom / Power): £450
+- Home whitening kit (custom trays): £250
+- Combination package (in-chair + home): £600
+
+ORTHODONTICS:
+- Orthodontic consultation + treatment plan: £95
+- Fixed metal braces (both arches): from £2,800
+- Ceramic / clear braces: from £3,500
+- Invisalign (clear aligners): from £3,200
+- Retainers post-treatment: £200-350 per arch
+
+IMPLANTS:
+- Single dental implant (incl. zirconia crown): £2,200-3,500
+- Implant consultation + CBCT 3D scan: £120 (scan included)
+- Bone graft (minor / major): £350-1,500
+
+OPENING HOURS AND SLOTS
+=========================
+Monday – Thursday: 08:00 – 18:00 (30-minute slots)
+Friday: 08:00 – 16:00 (30-minute slots)
+Saturday – Sunday: CLOSED
+
+Available slots run from 08:00, 08:30, 09:00 ... up to the last slot 30 minutes before closing.
+You can book your appointment directly via this chatbot.
+
+LOCATION AND TRANSPORT
+=======================
+Address: 2 Example Street, London, EC1A 1BB
+Nearest tube: Barbican (Circle, Hammersmith & City, Metropolitan) — 2-minute walk
+Bus routes: 4, 56, 153 — stop directly outside
+Parking: On-street (pay & display on weekdays). Nearest NCP: Barbican Centre (5 minutes walk).
+
+NHS vs PRIVATE
+===============
+We are a mixed NHS and private practice.
+- NHS: Standard check-ups, fillings, extractions, and dentures covered under NHS Band 1 (£25.80), Band 2 (£70.70), Band 3 (£306.80) charges (2025/26 rates).
+- NHS registrations: We are currently accepting new NHS patients. Please call to check availability.
+- Private: All specialist services (implants, Invisalign, veneers, whitening, zirconia crowns) are private only.
+- Dental plans: Monthly payment plans available — ask at reception.
+
+FIRST VISIT
+============
+For new patients, please bring:
+- Photo ID
+- NHS number or exemption certificate (if applicable)
+- Details of any current medications and allergies
+- Any recent X-rays or dental records (within the past year)
+
+Your first appointment includes:
+✓ Full clinical examination
+✓ Necessary X-rays (intraoral + OPG panoramic if required)
+✓ Personalised treatment plan with full cost estimate
+✓ Oral hygiene advice
+
+CANCELLATION POLICY
+====================
+Please give at least 24 hours' notice to cancel or rearrange an appointment.
+Cancellations with less than 24 hours' notice: £25 short-notice fee.
+No-shows without notice: £50 fee (or 50% of appointment value, whichever is greater).
+
+HOW CHATBOT BOOKING WORKS
+==========================
+Our AI assistant books appointments directly into the practice calendar:
+1. Tell the assistant your desired treatment
+2. Provide your full name and email address
+3. Choose from the available days and times shown
+4. Confirm your appointment
+5. You'll receive an automatic email confirmation and a Google Calendar invite
+
+Bookings made via chatbot are confirmed instantly — no need to call to verify.
+
+FREQUENTLY ASKED QUESTIONS
+============================
+
+1. How long does a new patient examination take?
+   Allow 45-60 minutes, including X-rays and a full treatment discussion.
+
+2. Is treatment painful? Do you offer anaesthetic?
+   Yes, we use local anaesthetic for all procedures that may cause discomfort. We also offer the "The Wand" pain-free injection system.
+
+3. Do you treat children?
+   Yes, we welcome patients from age 3. NHS check-ups are free for patients under 18.
+
+4. How long does orthodontic treatment take?
+   Typically 12-24 months for fixed braces. Invisalign can be shorter (8-18 months) depending on complexity.
+
+5. Is a dental implant painful?
+   Implants are placed under local anaesthetic. Post-operative discomfort is typically mild and managed with over-the-counter pain relief.
+
+6. How long does a zirconia crown last?
+   Zirconia crowns are guaranteed for 5 years and can last 15-20 years with proper care.
+
+7. Can I be treated if I take blood thinners?
+   Yes, with certain precautions. Always inform your dentist of all medications at your consultation.
+
+8. Do you offer a guarantee on dental work?
+   Yes — 2 years on porcelain-fused-to-metal crowns, 5 years on zirconia, and 1 year on composite fillings.
+
+9. Is a scale and polish covered by NHS?
+   Scale and polish is included within NHS Band 1 (£25.80) if clinically necessary during your check-up.
+
+10. How long does in-chair whitening take?
+    A Zoom whitening session takes approximately 90 minutes including preparation and aftercare advice.
+
+11. Can diabetics have implants?
+    Well-controlled diabetes is not an absolute contraindication. Additional assessment may be required.
+
+12. Do you have emergency slots?
+    Yes, we reserve 2-3 emergency slots each day. Call +44 20 0000 0001 first thing in the morning.
+
+13. What is Invisalign and how does it work?
+    Invisalign uses a series of custom-made, removable clear aligners to gradually move teeth. Aligners are changed every 1-2 weeks.
+
+14. Is root canal treatment painful?
+    No — the procedure is carried out under full local anaesthetic and should be completely pain-free.
+
+15. How much is a full implant?
+    A single implant including a zirconia crown costs £2,200-3,500 depending on complexity and bone condition.
+
+16. Do you perform bone grafting?
+    Yes, our implantologist has extensive experience in bone augmentation and guided bone regeneration.
+
+17. Can multiple treatments be done in one visit?
+    Yes, depending on complexity and patient comfort, we can often combine treatments.
+
+18. How do I know if I need root canal treatment?
+    Persistent sensitivity to hot/cold, pain on biting, swelling, or a dental abscess are typical signs. Book a check-up.
+
+19. Do you offer payment plans?
+    Yes — 0% interest finance available for treatments over £500 through our partner Medenta Finance.
+
+20. How does the email confirmation work?
+    When you book via the chatbot, you'll automatically receive a confirmation email with your appointment date, time, and the service booked.

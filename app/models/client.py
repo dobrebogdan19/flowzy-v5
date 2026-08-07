@@ -5,8 +5,9 @@ Database model for client configuration and metadata
 
 from sqlalchemy import Column, Integer, String, Boolean, DateTime, Text, JSON
 from sqlalchemy.orm import relationship
-from datetime import datetime
+from datetime import datetime, timezone
 import json
+import secrets
 
 from app.database import Base
 
@@ -23,7 +24,12 @@ class Client(Base):
     
     # Client identifier (folder name)
     client_id = Column(String(100), unique=True, nullable=False, index=True)
-    
+
+    # Per-client API key for authenticating the appointment read endpoints
+    # (X-Client-Key header). Never exposed via to_dict().
+    api_key = Column(String(64), unique=True, nullable=False, index=True,
+                      default=lambda: secrets.token_urlsafe(32))
+
     # Business info
     business_name = Column(String(255), nullable=False)
     business_type = Column(String(50), default="general")
@@ -61,11 +67,18 @@ class Client(Base):
     
     # Calendar config
     calendar_config = Column(JSON, nullable=True)
-    # Structure: {"calendar_id": "primary"}
-    
+    # Structure: {"calendar_id": "primary", "event_title_template": "...", "event_description_template": "..."}
+
+    # Appointment slot duration in minutes (15, 30, 45, 60, 90, 120)
+    slot_duration_minutes = Column(Integer, default=60, nullable=False)
+
+    # Per-service duration overrides (overrides slot_duration_minutes for named services)
+    service_durations = Column(JSON, nullable=True)
+    # Structure: {"detartraj": 45, "consultatie": 30, "albire profesionala": 90}
+
     # Metadata
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), onupdate=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
     last_activity = Column(DateTime, nullable=True)
     
     # Relationships
@@ -88,7 +101,7 @@ class Client(Base):
     @property
     def message_limit(self) -> int:
         """Get message limit based on plan"""
-        limits = {"starter": 500, "professional": 2000, "business": 10000}
+        limits = {"starter": 2000, "professional": 5000, "business": 10000}
         return limits.get(self.plan, 500)
     
     @property
@@ -112,6 +125,8 @@ class Client(Base):
             "features": self.features,
             "message_limit": self.message_limit,
             "token_limit": self.token_limit,
+            "slot_duration_minutes": self.slot_duration_minutes,
+            "service_durations": self.service_durations or {},
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "last_activity": self.last_activity.isoformat() if self.last_activity else None
         }
@@ -135,5 +150,7 @@ class Client(Base):
             email_config=config.get("email_config"),
             email_template=config.get("email_template"),
             calendar_config=config.get("calendar_config"),
+            slot_duration_minutes=config.get("slot_duration_minutes", 60),
+            service_durations=config.get("service_durations"),
             knowledge_base=knowledge
         )

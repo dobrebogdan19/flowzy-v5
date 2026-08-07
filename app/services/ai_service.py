@@ -1,12 +1,15 @@
 """
 FlowzyAI v5.0 - AI Service
-Handles OpenAI API calls with retry logic, error handling, and prompt management
+Handles OpenAI API calls with retry logic, error handling, and prompt management.
+Booking state is managed entirely by Python (chat.py). The model only generates
+natural language responses — it never decides what to ask next.
 """
 
 import re
-import asyncio
+import unicodedata
 from typing import Optional, Tuple, List, Dict, Any
-from datetime import datetime
+from datetime import datetime, date, timedelta
+import dateparser
 from openai import AsyncOpenAI, APIError, RateLimitError, APITimeoutError
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 
@@ -17,30 +20,796 @@ from app.utils.logger import get_logger
 logger = get_logger(__name__)
 settings = get_settings()
 
+# ─── Booking Intent Keywords ─────────────────────────────────────────────────
+
+BOOKING_KEYWORDS_RO = [
+    "programare", "programez", "programati", "programați", "rezerv", "rezervare",
+    "booking", "disponibil", "liber", "slot", "vreau sa vin", "vreau să vin",
+    "când pot", "cand pot", "vreau sa ma programez", "vreau să mă programez",
+    "as dori o programare", "aș dori o programare",
+]
+BOOKING_KEYWORDS_EN = [
+    "appointment", "book", "schedule", "available", "slot",
+    "when can", "i want to come", "i'd like to come",
+]
+
+# ─── Day Name → Weekday Number Mapping ────────────────────────────────────────
+# Calendar service always returns day_name in Romanian
+
+RO_NAME_TO_WEEKDAY: Dict[str, int] = {
+    'luni': 0, 'marți': 1, 'marti': 1, 'miercuri': 2,
+    'joi': 3, 'vineri': 4, 'sâmbătă': 5, 'sambata': 5, 'duminică': 6, 'duminica': 6,
+}
+
+USER_INPUT_TO_WEEKDAY: Dict[str, int] = {
+    # Romanian
+    "luni": 0, "marti": 1, "marți": 1, "miercuri": 2,
+    "joi": 3, "vineri": 4, "sambata": 5, "sâmbătă": 5,
+    "duminica": 6, "duminică": 6,
+    # Romanian — forme articulate
+    "lunea": 0, "marțea": 1, "martea": 1, "miercurea": 2,
+    "joia": 3, "vinerea": 4, "sâmbăta": 5, "sambata": 5,
+    # English
+    "monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3,
+    "friday": 4, "saturday": 5, "sunday": 6,
+    "mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6,
+}
+
+ALL_MONTH_NAMES: Dict[str, int] = {
+    # Romanian
+    "ianuarie": 1, "februarie": 2, "martie": 3, "aprilie": 4, "mai": 5, "iunie": 6,
+    "iulie": 7, "august": 8, "septembrie": 9, "octombrie": 10, "noiembrie": 11, "decembrie": 12,
+    # English
+    "january": 1, "february": 2, "march": 3, "april": 4, "june": 6,
+    "july": 7, "august": 8, "september": 9, "october": 10, "november": 11, "december": 12,
+}
+
+_EMAIL_RE = re.compile(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}')
+_TIME_RE = re.compile(r'\b(\d{1,2})(?::(\d{2}))?\b')
+
+
+def is_booking_intent(message: str, language: str = "ro") -> bool:
+    """Detect booking intent using keyword matching. No API call needed."""
+    msg_lower = message.lower()
+    all_keywords = BOOKING_KEYWORDS_RO + BOOKING_KEYWORDS_EN
+    return any(kw in msg_lower for kw in all_keywords)
+
+
+import unicodedata as _unicodedata
+
+
+def _strip_diacritics(s: str) -> str:
+    """Normalize diacritics: ă→a, â→a, î→i, ș→s, ț→t etc. Lowercases result."""
+    return _unicodedata.normalize('NFKD', s).encode('ascii', 'ignore').decode('ascii').lower().strip()
+
+
+def find_service_in_message(
+    message: str,
+    service_durations: Optional[dict],
+    knowledge_base: str = ""
+) -> Optional[str]:
+    """
+    Check if any known service name appears in the user message.
+    Uses service_durations keys (canonical service names from config.json).
+    Returns the matched service name or None.
+
+    Two-pass matching (diacritics-insensitive):
+    Pass 1 — exact substring: "vreau detartraj ultrasonic" contains "detartraj ultrasonic"
+    Pass 2 — prefix match: "implant" matches "implant dentar" (starts with "implant")
+              Requires ≥4 chars to avoid spurious matches ("de", "al", etc.)
+              Ambiguous prefix → return None.
+    """
+    if not service_durations:
+        return None
+    msg_norm = _strip_diacritics(message)
+    # Sort by length descending — longer names matched first (prevents "detartraj" shadowing "detartraj ultrasonic")
+    services = sorted(service_durations.keys(), key=len, reverse=True)
+
+    # Pass 1: service name appears verbatim in message — both sides diacritics-normalized
+    for svc in services:
+        if _strip_diacritics(svc) in msg_norm:
+            return svc
+
+    # Pass 2: a word from the message is a prefix of a service name (diacritics-insensitive)
+    # Requires ≥4 chars to avoid spurious matches ("de", "al", etc.)
+    # Ambiguous prefix (multiple matches) → return None so the bot asks to clarify
+    for word in msg_norm.split():
+        if len(word) < 4:
+            continue
+        matches = [svc for svc in services if _strip_diacritics(svc).startswith(word)]
+        if len(matches) == 1:
+            return matches[0]
+        elif len(matches) > 1:
+            return None
+
+    return None
+
+
+def _extract_time(message: str) -> Optional[str]:
+    """
+    Extract time from natural language.
+    Handles: 'la 9', 'ora 14', '09:00', '14:30', standalone '9',
+             'la 3 jum' → 15:30 (PM inference + jumătate),
+             'la 5' → 17:00 (PM inference for hours 1-6).
+    """
+    msg = message.lower().strip()
+
+    # Detect "jumătate"/"jum"/"jumate" suffix → add 30 minutes
+    has_half = bool(re.search(r'\bjum(?:ătate|atate|ate|)\b', msg))
+
+    def _pm_infer(hour: int) -> int:
+        """For dental-clinic hours (9-19): 1-6 are unambiguously PM."""
+        return hour + 12 if 1 <= hour <= 6 else hour
+
+    # Explicit patterns first: "la ora 9", "ora 14", "la 9", "la 16.30", "la 9:30"
+    m = re.search(r'(?:la\s+ora\s+|ora\s+|la\s+)(\d{1,2})(?:[.:](\d{2}))?', msg)
+    if m:
+        hour = _pm_infer(int(m.group(1)))
+        minutes = m.group(2) or ("30" if has_half else "00")
+        if 7 <= hour <= 22:
+            return f"{hour:02d}:{minutes}"
+
+    # HH:MM pattern — with PM inference (e.g. "3:45" → 15:45)
+    m = re.search(r'\b(\d{1,2}):(\d{2})\b', msg)
+    if m:
+        hour = _pm_infer(int(m.group(1)))
+        mins = m.group(2)
+        if 7 <= hour <= 22 and int(mins) < 60:
+            return f"{hour:02d}:{mins}"
+
+    # HH.MM pattern (FIX D) — e.g. "16.30" or "9.30"
+    m = re.search(r'\b(\d{1,2})\.(\d{2})\b', msg)
+    if m:
+        hour = _pm_infer(int(m.group(1)))
+        mins = m.group(2)
+        if 7 <= hour <= 22 and int(mins) < 60:
+            return f"{hour:02d}:{mins}"
+
+    # "3 jum", "3 jumate", "3 și jumătate" — without "la" prefix (FIX 6)
+    m = re.search(r'\b(\d{1,2})\s+(?:(?:și|si)\s+)?jum(?:ătate|atate|ate|)\b', msg)
+    if m:
+        hour = _pm_infer(int(m.group(1)))
+        if 7 <= hour <= 22:
+            return f"{hour:02d}:30"
+
+    # "3 45" → 15:45 (H space MM, no separator)
+    m = re.search(r'\b(\d{1,2})\s+(\d{2})\b', msg)
+    if m:
+        hour = _pm_infer(int(m.group(1)))
+        mins = int(m.group(2))
+        if 7 <= hour <= 22 and mins < 60:
+            return f"{hour:02d}:{m.group(2)}"
+
+    # Standalone number — only for short messages (user replying with just "9")
+    stripped = msg.strip(" ,./")
+    m = re.fullmatch(r'(\d{1,2})', stripped)
+    if m:
+        hour = _pm_infer(int(m.group(1)))
+        if 7 <= hour <= 22:
+            return f"{hour:02d}:{'30' if has_half else '00'}"
+
+    return None
+
+
+# Words/phrases to strip from message remainder before inferring name
+_NAME_NOISE_RE = re.compile(
+    r'\b(?:vreau|doresc|a[șs]\s+dori|as\s+dori)\b'
+    r'|\bo\b'
+    r'|\b(?:programare|rezervare|booking|appointment)\b'
+    # Common Romanian filler words / pronouns that are never part of a name
+    r'|\b(?:nup|fa|f[aă]|mi|m[aă]|tu|eu|hai|uite|iat[aă]|bun[aă]|salut|ok|okk)\b'
+    # Evasion phrases — user avoiding giving their name
+    r'|\bnu\s+[șs]tiu\b'                             # "nu știu" / "nu stiu"
+    r'|\b[tț]i[- ]am\s+(?:zis|spus)\b'              # "ti-am zis" / "ți-am zis" / "ti am zis"
+    r'|\bdeja\s+[tț]i[- ]am\b'                      # "deja ți-am" / "deja ti-am"
+    r'|\bmai\s+sus\b'                                # "mai sus"
+    r'|\bam\s+(?:zis|spus)\b'                       # "am zis" / "am spus"
+    r'|\bai\s+totul\b'                              # "ai totul in mesajul de sus"
+    r'|\buit[aă]-te\s+sus\b'                        # "uită-te sus"
+    r'|\btocmai\s+[tț]i[- ]am\b'                    # "tocmai ți-am" / "tocmai ti-am"
+    r'|\b(?:lunea|mar[tț]ea|miercurea|joia|vinerea|s[aâ]mb[aă]ta|duminica)\b',  # forme articulate zile
+    re.IGNORECASE | re.UNICODE
+)
+
+
+def _nearest_slot(extracted_time: str, slots: list) -> Optional[str]:
+    """Return the slot with the smallest absolute minute difference to extracted_time.
+    Returns None if slots is empty or extracted_time is unparseable.
+    """
+    if not slots or not extracted_time:
+        return None
+    try:
+        eh, em = map(int, extracted_time.split(":"))
+        e_mins = eh * 60 + em
+    except (ValueError, AttributeError):
+        return None
+    best = min(slots, key=lambda s: abs(int(s.split(":")[0]) * 60 + int(s.split(":")[1]) - e_mins))
+    bh, bm = map(int, best.split(":"))
+    diff = abs(bh * 60 + bm - e_mins)
+    return best if diff <= 180 else None  # >3h apart → treat as truly wrong
+
+
+def extract_all_fields(
+    message: str,
+    booking_state: dict,
+    service_durations: Optional[dict],
+    knowledge_base: str = "",
+    available_days: Optional[List[dict]] = None,
+) -> dict:
+    """
+    Extract all booking fields from a single message in one pass.
+    Order: service → email → day → time → name (name last — most ambiguous).
+    Returns only newly found fields; never overwrites existing values in booking_state.
+    """
+    found: Dict[str, Any] = {}
+    msg = message.strip()
+
+    # 1. SERVICE — only if not already collected
+    if not booking_state.get("service"):
+        svc = find_service_in_message(msg, service_durations, knowledge_base)
+        logger.debug(f"[extract] find_service_in_message({repr(msg[:60])!r}, keys={list((service_durations or {}).keys())}) → {svc!r}")
+        if svc:
+            found["service"] = svc
+    else:
+        logger.debug(f"[extract] service already set: {booking_state.get('service')!r} — skipping")
+
+    # 2. EMAIL — regex; override dacă user trimite un email nou (corectare)
+    em = _EMAIL_RE.search(msg)
+    logger.debug(f"[extract] email regex on {repr(msg[:60])!r} → {em.group(0) if em else None!r}")
+    if em:
+        found["email"] = em.group(0)
+
+    # 3. DAY — match against calendar available days
+    # Extract day regardless of awaiting_field: if user types "17 april" while bot asks for name,
+    # the day is captured and bot continues to ask for name separately.
+    if available_days:
+        matched = find_matching_day(msg, available_days, awaiting_field=booking_state.get("awaiting_field"))
+        logger.info(f"[extract] find_matching_day(msg={repr(msg[:60])!r}, days={[d['date'] for d in available_days]}) → {matched['date'] if matched else None}")
+        if matched:
+            new_day = matched["date"]
+            old_day = booking_state.get("day")
+            found["day"] = new_day
+            dn = matched.get("day_name", "").upper()
+            dnum = matched.get("day", "")
+            mon = matched.get("month", "")
+            found["day_name"] = f"{dn} {dnum} {mon}".strip()
+            # Day changed → reset time and proposed_time so old-day hour isn't carried over
+            if old_day and old_day != new_day:
+                found["time"] = None
+                found["proposed_time"] = None
+                logger.info(f"[extract] day override: {old_day!r} → {new_day!r}, resetting time/proposed_time")
+        elif booking_state.get("day"):
+            logger.debug(f"[extract] day already set: {booking_state.get('day')!r} — no new day found")
+
+    # 4. TIME — only when day is known (existing or just found this turn)
+    if not booking_state.get("time") and (booking_state.get("day") or "day" in found):
+        tv = _extract_time(msg)
+        logger.debug(f"[extract] _extract_time({repr(msg[:60])!r}) → {tv!r}")
+        if tv:
+            # Validate against available slots for the selected day
+            selected_day_iso = found.get("day") or booking_state.get("day")
+            if available_days and selected_day_iso:
+                day_entry = next((d for d in available_days if d["date"] == selected_day_iso), None)
+                if day_entry is not None:
+                    _day_slots = day_entry.get("slots", [])
+                    if not _day_slots:
+                        found["time"] = tv
+                    elif tv in _day_slots:
+                        found["time"] = tv
+                    else:
+                        _near = _nearest_slot(tv, _day_slots)
+                        if _near:
+                            found["proposed_time"] = _near  # suggest nearest available slot
+                            logger.debug(f"[extract] time {tv!r} not in slots → nearest proposed_time={_near!r}")
+                        else:
+                            found["_rejected_time"] = tv  # >3h off — reject explicitly
+                else:
+                    found["time"] = tv  # day not in available_days list, accept
+            else:
+                found["time"] = tv  # no available_days to validate against, accept
+
+    # 5. NAME — only extract when bot explicitly asked for name (awaiting_field == "name").
+    # This context-based guard eliminates false positives from booking-intent messages,
+    # day names, filler text, etc. (FIX 1)
+    if not booking_state.get("name"):
+        _awaiting_name = (
+            booking_state.get("awaiting_field") == "name"
+            or "email" in found
+            or "service" in found
+        )
+        if not _awaiting_name:
+            logger.debug(f"[extract] name: skipped — awaiting_field={booking_state.get('awaiting_field')!r} (must be 'name')")
+        elif (
+            ("email" in found or "day" in found or "time" in found or "_rejected_time" in found)
+            and booking_state.get("awaiting_field") == "name"
+        ):
+            logger.debug(f"[extract] name: skipped — other fields found this turn: {[k for k in found]}")
+        else:
+            # In composite mode (email/service found same turn), strip known parts before extracting name
+            _composite = "email" in found or "service" in found
+            if _composite:
+                candidate = msg
+                # Remove email
+                candidate = _EMAIL_RE.sub("", candidate)
+                # Remove service name — from found (current message) or already in booking_state
+                _svc_to_strip = found.get("service") or booking_state.get("service") or ""
+                if _svc_to_strip:
+                    candidate = re.sub(re.escape(_svc_to_strip), "", candidate, flags=re.IGNORECASE)
+                # Strip noise words and common prefixes
+                candidate = re.sub(r'\b(?:bun[aă]|salut|hei|hello|ma\s+cheam[aă]|m[aă]\s+cheam[aă]|sunt|numele\s+meu\s+e(?:ste)?|si|și|vreau|un|o|de|la|cu)\b', ' ', candidate, flags=re.IGNORECASE)
+                # Remove leftover punctuation and collapse spaces
+                candidate = re.sub(r'[,;.!?]+', ' ', candidate)
+                candidate = re.sub(r'\s{2,}', ' ', candidate).strip()
+            else:
+                candidate = msg.strip()
+            _name_fail_reason = None
+            if not (3 <= len(candidate) <= 50):        _name_fail_reason = f"length {len(candidate)} not in [3,50]"
+            elif "?" in candidate:                     _name_fail_reason = "contains '?'"
+            elif "," in candidate:                     _name_fail_reason = "contains ','"
+            elif any(c.isdigit() for c in candidate):  _name_fail_reason = "contains digit"
+            elif _EMAIL_RE.search(candidate):           _name_fail_reason = "looks like email"
+            elif _is_simple_affirmation(candidate):    _name_fail_reason = "is simple affirmation"
+            elif _NAME_NOISE_RE.search(candidate):     _name_fail_reason = f"noise word match: {_NAME_NOISE_RE.search(candidate).group()!r}"
+            elif is_booking_intent(candidate, "ro"):   _name_fail_reason = "is booking intent (ro)"
+            elif is_booking_intent(candidate, "en"):   _name_fail_reason = "is booking intent (en)"
+            elif find_service_in_message(candidate, service_durations, knowledge_base): _name_fail_reason = "is known service name"
+            elif len(candidate.split()) > 3:           _name_fail_reason = f"too many words ({len(candidate.split())})"
+            if _name_fail_reason:
+                logger.debug(f"[extract] name: rejected {repr(candidate[:40])!r} — {_name_fail_reason}")
+            else:
+                found["name"] = candidate
+                logger.debug(f"[extract] name: accepted {repr(candidate[:40])!r}")
+
+    return found
+
+
+def _resolve_relative_date(expression: str, today: date) -> Optional[date]:
+    """
+    Rezolvă orice expresie de dată relativă în română la o dată absolută.
+    Double-pass: încearcă cu languages=["ro"], apoi fără restricție de limbă
+    (mai permisiv, prinde "in 2 saptamani", "in 3 zile" etc.).
+    Returnează None dacă nu poate rezolva sau data e în trecut.
+    Zero hardcoding de expresii sau cuvinte.
+    """
+    _settings = {
+        "PREFER_DATES_FROM": "future",
+        "RELATIVE_BASE": datetime(today.year, today.month, today.day),
+        "RETURN_AS_TIMEZONE_AWARE": False,
+    }
+    # Pass 1: Romanian locale
+    parsed = dateparser.parse(expression, languages=["ro"], settings=_settings)
+    # Pass 2: no language restriction (catches "in 2 saptamani", "in 3 zile" etc.)
+    if parsed is None:
+        parsed = dateparser.parse(expression, settings=_settings)
+    if parsed is None:
+        return None
+    resolved = parsed.date()
+    if resolved < today:
+        return None
+    return resolved
+
+
+def find_matching_day(user_input: str, available_days: List[dict], awaiting_field: Optional[str] = None) -> Optional[dict]:
+    """
+    Match user's free-text day input to an available day dict.
+
+    Handles:
+    - Romanian day names: "luni", "marți", "miercuri", etc.
+    - English day names: "monday", "tuesday", etc.
+    - Specific dates: "31 martie", "pe 27 martie", "1 aprilie", "March 31"
+    - Numeric dates: "30/03", "30.03"
+    - Vague: "cât mai curând", "as soon as possible" → first available
+
+    IMPORTANT: Month names are checked BEFORE day names to prevent "marti"
+    from matching inside "martie".
+    """
+    inp = user_input.lower().strip()
+
+    if not available_days:
+        return None
+
+    # Guard: bare number 7-22 when bot is waiting for time → it's an hour, not a day
+    if awaiting_field == "time" and re.fullmatch(r'\d{1,2}', user_input.strip()):
+        n = int(user_input.strip())
+        if 7 <= n <= 22:
+            return None
+
+    # 1a. Relative days: azi, mâine, poimâine (FIX 4)
+    _today = date.today()
+    _relative_target: Optional[date] = None
+    if re.search(r'\bazi\b|\bastăzi\b|\bastazi\b|\btoday\b', inp):
+        _relative_target = _today
+    elif re.search(r'\bmâine\b|\bmaini\b|\bm[aâ]ine\b|\btomorrow\b', inp):
+        _relative_target = _today + timedelta(days=1)
+    elif re.search(r'\bpoimâine\b|\bpoimaine\b|\bday after tomorrow\b', inp):
+        _relative_target = _today + timedelta(days=2)
+    if _relative_target is not None:
+        _target_str = _relative_target.strftime("%Y-%m-%d")
+        for day in available_days:
+            if day["date"] == _target_str:
+                return day
+        return None  # relative day has no available slots
+
+    # 1b. Vague expressions → first available day
+    # Guard: if vague phrase is combined with a specific weekday name (e.g. "săptămâna viitoare joi"),
+    # skip vague so that step 4 (day name matching) returns the correct weekday instead.
+    vague = [
+        "cât mai curând", "cat mai curand", "cât mai repede", "cat mai repede",
+        "cât mai devreme", "cat mai devreme", "cel mai devreme", "cel mai curand",
+        "oricând", "orican", "nu contează",
+        "nu conteaza", "cel mai rapid", "as soon as possible", "asap",
+        "earliest", "any day", "whenever", "doesn't matter", "first available",
+        "săptămâna viitoare", "saptamana viitoare", "next week",
+    ]
+    if any(v in inp for v in vague):
+        _has_weekday = any(
+            re.search(r'(?<!\w)' + re.escape(dn) + r'(?!\w)', inp, re.UNICODE)
+            for dn in USER_INPUT_TO_WEEKDAY
+        )
+        if not _has_weekday:
+            return available_days[0]
+        # Has weekday → fall through to step 4 so correct weekday is matched
+
+    # 2. Specific date with month name — checked BEFORE day names
+    #    so "marti" doesn't match inside "martie"
+    for month_name, month_num in ALL_MONTH_NAMES.items():
+        if month_name in inp:
+            # Extract day number positioned near the month name, not just the first digit.
+            # Handles: "27 martie", "pe 27 martie", "27 de martie", "martie 27"
+            day_match = (
+                re.search(r'pe\s+(\d{1,2})\s+(?:de\s+)?' + re.escape(month_name), inp) or
+                re.search(r'(\d{1,2})\s+(?:de\s+)?' + re.escape(month_name), inp) or
+                re.search(re.escape(month_name) + r'\s+(\d{1,2})', inp)
+            )
+            if day_match:
+                day_num = int(day_match.group(1))
+                for day in available_days:
+                    try:
+                        d = datetime.strptime(day["date"], "%Y-%m-%d")
+                        if d.month == month_num and d.day == day_num:
+                            return day
+                    except (KeyError, ValueError):
+                        pass
+            # Month found but no matching available date
+            return None
+
+    # 3. Numeric date: "30/03" or "30.03"
+    date_match = re.search(r'\b(\d{1,2})[./](\d{1,2})\b', inp)
+    if date_match:
+        day_num = int(date_match.group(1))
+        month_num = int(date_match.group(2))
+        for day in available_days:
+            try:
+                d = datetime.strptime(day["date"], "%Y-%m-%d")
+                if d.month == month_num and d.day == day_num:
+                    return day
+            except (KeyError, ValueError):
+                pass
+        return None
+
+    # 4. Day name matching (RO or EN) — word boundary aware
+    #    Use (?<!\w) / (?!\w) so "marti" doesn't match inside "martie"
+    for user_day_name, weekday_num in USER_INPUT_TO_WEEKDAY.items():
+        if re.search(r'(?<!\w)' + re.escape(user_day_name) + r'(?!\w)', inp, re.UNICODE):
+            for day in available_days:
+                day_weekday = RO_NAME_TO_WEEKDAY.get(day.get("day_name", "").lower())
+                if day_weekday == weekday_num:
+                    return day
+            # Day name recognized but no available slot for that weekday
+            return None
+
+    # 5. Bare day number — only when awaiting a day field (not time/name/email).
+    # Guard prevents "la 10" (time intent) from overriding previously set day.
+    # Step 6 (dateparser) still runs even when this step is skipped.
+    if awaiting_field in (None, "day"):
+        bare_num_match = re.search(r'(?:^|pe\s+)(\d{1,2})(?:\s|$)', inp)
+        if bare_num_match:
+            day_num = int(bare_num_match.group(1))
+            if 1 <= day_num <= 31:
+                for day in available_days:
+                    try:
+                        d = datetime.strptime(day["date"], "%Y-%m-%d")
+                        if d.day == day_num:
+                            return day
+                    except (KeyError, ValueError):
+                        pass
+
+    # 6. Fallback — dateparser pentru orice expresie relativă neprinsă de pașii anteriori.
+    #    Acoperă: "vinerea cealaltă", "săptămâna viitoare joi", "luna viitoare luni",
+    #    "peste 2 săptămâni", "next week Thursday", și orice altă expresie naturală.
+    #    Guard: fraze cu "ora/oră" (ex: "la ora 22") nu sunt date calendaristice.
+    _today = date.today()
+    if re.search(r'\bor[aă]\b', user_input.lower()):
+        resolved = None
+    else:
+        resolved = _resolve_relative_date(user_input, _today)
+    if resolved is not None:
+        iso = resolved.strftime("%Y-%m-%d")
+        for day in available_days:
+            if day["date"] == iso:
+                return day
+        logger.debug(f"[find_matching_day] dateparser resolved {user_input!r} → {iso} but not in available_days window")
+        return None  # data rezolvată nu e în fereastra de 14 zile
+
+    return None
+
+
+# ─── New Booking Flow Helpers ─────────────────────────────────────────────────
+
+def extract_single_field(
+    message: str,
+    awaiting_field: str,
+    booking_state: dict,
+    service_durations: Optional[dict] = None,
+    knowledge_base: str = "",
+) -> Optional[str]:
+    """
+    Extract ONLY the current awaiting field from user message.
+    For 'day': handled externally in chat.py (requires async calendar fetch).
+    Returns extracted value string or None.
+    """
+    msg = message.strip()
+
+    if awaiting_field == "service":
+        return find_service_in_message(msg, service_durations, knowledge_base)
+
+    if awaiting_field == "name":
+        candidate = msg.strip()
+        if not (3 <= len(candidate) <= 50):
+            return None
+        if "?" in candidate or "," in candidate:
+            return None
+        if any(c.isdigit() for c in candidate):
+            return None
+        if _EMAIL_RE.search(candidate):
+            return None
+        if _is_simple_affirmation(candidate):
+            return None
+        if _NAME_NOISE_RE.search(candidate):
+            return None
+        if is_booking_intent(candidate, "ro") or is_booking_intent(candidate, "en"):
+            return None
+        return candidate
+
+    if awaiting_field == "email":
+        m = _EMAIL_RE.search(msg)
+        return m.group(0) if m else None
+
+    if awaiting_field == "time":
+        return _extract_time(msg)
+
+    return None
+
+
+def generate_booking_message(
+    booking_state: dict,
+    language: str = "ro",
+    available_days: Optional[List[dict]] = None,
+    service_list: Optional[List[str]] = None,
+    schedule: Optional[dict] = None,
+) -> str:
+    """
+    Generate the next Python-controlled booking question or confirmation.
+    Python always generates booking messages — GPT is never called for this.
+
+    Args:
+        booking_state: current FSM state dict
+        language: "ro" or "en"
+        available_days: list of {date, day_name, day, month, slots} dicts from calendar
+        service_list: canonical service names from client.service_durations.keys()
+    """
+    phase = booking_state.get("phase", "idle")
+    en = language == "en"
+
+    if phase == "scheduling":
+        svc = booking_state.get("service", "")
+        day_name = booking_state.get("day_name", "")
+        time_val = booking_state.get("time", "")
+        name = booking_state.get("name", "")
+        email = booking_state.get("email", "")
+        if en:
+            return (
+                f"Perfect! To confirm: {svc} on {day_name} at {time_val} "
+                f"for {name} ({email}). Is everything correct?"
+            )
+        return (
+            f"Să confirm: {svc} pe {day_name} la {time_val} "
+            f"pentru {name} ({email}). Este totul corect?"
+        )
+
+    if phase != "collecting":
+        return ""
+
+    if not booking_state.get("service"):
+        if service_list:
+            svc_str = ", ".join(service_list[:6])
+            if en:
+                return f"What service would you like to book? We offer: {svc_str}."
+            return f"Ce serviciu vrei să programezi? Avem: {svc_str}."
+        return "What service would you like to book?" if en else "Ce serviciu vrei să programezi?"
+
+    if not booking_state.get("name"):
+        return "What's your name?" if en else "Cum te cheamă?"
+
+    if not booking_state.get("email"):
+        return "What's your email?" if en else "Ce email ai?"
+
+    if not booking_state.get("day"):
+        # Build schedule string from client.schedule if provided
+        _sched_str = ""
+        if schedule:
+            _RO_MAP = [("monday","Luni"),("tuesday","Marți"),("wednesday","Miercuri"),
+                       ("thursday","Joi"),("friday","Vineri"),("saturday","Sâmbătă"),("sunday","Duminică")]
+            _EN_MAP = [("monday","Mon"),("tuesday","Tue"),("wednesday","Wed"),
+                       ("thursday","Thu"),("friday","Fri"),("saturday","Sat"),("sunday","Sun")]
+            _day_map = _EN_MAP if en else _RO_MAP
+            _parts = [
+                f"{label} {schedule[key]['open']}-{schedule[key]['close']}"
+                for key, label in _day_map
+                if schedule.get(key)
+            ]
+            if _parts:
+                _sched_str = ("Our schedule: " if en else "Programul nostru: ") + ", ".join(_parts) + ". "
+
+        if available_days:
+            if en:
+                day_labels = []
+                for d in available_days[:5]:
+                    try:
+                        dt = datetime.strptime(d["date"], "%Y-%m-%d")
+                        day_labels.append(f"{dt.strftime('%A')} {dt.day} {dt.strftime('%B')}")
+                    except (ValueError, KeyError):
+                        pass
+                if day_labels:
+                    return f"{_sched_str}Which day do you prefer? Available: {', '.join(day_labels)}."
+            else:
+                day_labels = []
+                for d in available_days[:5]:
+                    dn = d.get("day_name", "").capitalize()
+                    dnum = str(d.get("day", ""))
+                    mon = d.get("month", "")
+                    label = " ".join(p for p in (dn, dnum, mon) if p)
+                    if label:
+                        day_labels.append(label)
+                if day_labels:
+                    return f"{_sched_str}Ce zi preferi? Avem disponibil: {', '.join(day_labels)}."
+        return ("Which day do you prefer?" if en else "Ce zi preferi?") if not _sched_str else (
+            f"{_sched_str}Which day do you prefer?" if en else f"{_sched_str}Ce zi preferi?"
+        )
+
+    # Day set, time missing — prefer day_slots from booking_state (set by chat.py line ~412),
+    # fall back to available_days lookup if not populated yet.
+    day_name = booking_state.get("day_name", "")
+    slots: list = booking_state.get("day_slots") or []
+    if not slots and available_days and booking_state.get("day"):
+        _match = next((d for d in available_days if d["date"] == booking_state["day"]), None)
+        if _match:
+            slots = _match.get("slots", [])
+    slots_str = ", ".join(slots)
+    if en:
+        if slots_str:
+            return f"What time would you like on {day_name}? Available times: {slots_str}."
+        return f"What time would you like on {day_name}?"
+    if slots_str:
+        return f"La ce oră vrei pe {day_name}? Ore disponibile: {slots_str}."
+    return f"La ce oră vrei pe {day_name}?"
+
+
+def get_field_suffix(
+    booking_state: dict,
+    language: str = "ro",
+    available_days: Optional[List[dict]] = None,
+    service_list: Optional[List[str]] = None,
+) -> str:
+    """Return the suffix to append after a GPT response when in collecting phase."""
+    return generate_booking_message(booking_state, language, available_days, service_list)
+
+
+_AFFIRMATION_FIRST_WORDS = frozenset([
+    "da", "dap", "ok", "okay", "bine", "sigur", "desigur", "bineînțeles", "bineinteles",
+    "confirm", "corect", "exact", "merge",
+    "yes", "sure", "correct", "alright", "yep", "yup", "yeah", "perfect", "go",
+    "super", "bun", "gata", "hai", "merg", "în regulă", "in regula", "înțeles", "inteles",
+])
+
+
+def _normalize_input(text: str) -> str:
+    return unicodedata.normalize('NFKC', text.strip().lower())
+
+
+def _is_simple_affirmation(message: str) -> bool:
+    """
+    Returns True if the message starts with an affirmation word and is ≤4 words.
+    Handles: "da", "ok!", "da bine", "da merge", "ok sigur", "yes sure" etc.
+    (FIX 5)
+    """
+    words = _normalize_input(message).split()
+    if not words or len(words) > 4:
+        return False
+    return words[0].rstrip("!.,?") in _AFFIRMATION_FIRST_WORDS
+
+
+_NEGATION_WORDS = {"nu", "nope", "ba", "nicidecum", "negativ", "refuz"}
+
+
+def _is_negation(text: str) -> bool:
+    words = _normalize_input(text).split()
+    if not words:
+        return False
+    first = re.split(r'[.,!?]', words[0])[0]
+    return first in _NEGATION_WORDS
+
+
+def _is_abort(message: str) -> bool:
+    """Check if user wants to cancel or restart booking."""
+    msg_lower = message.lower()
+    abort_phrases = [
+        "schimb", "alt serviciu", "altul", "anulează", "anulez", "anulati", "anulați",
+        "cancel", "restart", "de la capăt", "de la inceput", "de la început",
+        "nu mai vreau programare", "nu mai vreau", "renunt", "renunț",
+        "vreau altceva", "alt tratament", "schimb serviciul",
+        "anulare", "lasă baltă", "las baltă",
+        "actually", "change service", "different service", "never mind",
+    ]
+    return any(p in msg_lower for p in abort_phrases)
+
+
+def _is_offtopic_collecting(message: str, booking_state: dict) -> bool:
+    """
+    Returns True if message is clearly off-topic relative to the booking flow.
+    No hardcoded word lists — checks only structural signals:
+      - affirmation / negation / abort  → booking-related, not off-topic
+      - email pattern                   → booking-related, not off-topic
+      - any digit (potential time/date) → booking-related, not off-topic
+    Anything else is treated as probably off-topic.
+
+    NOTE: caller in chat.py additionally guards with `and not extracted` so that
+    messages where extract_all_fields found something (service name, day, etc.)
+    are never treated as off-topic even if they contain no digits or email.
+    """
+    msg = message.strip()
+    if _is_simple_affirmation(msg) or _is_negation(msg) or _is_abort(msg):
+        return False
+    if _EMAIL_RE.search(msg):
+        return False
+    if re.search(r'\d', msg):
+        return False
+    # When waiting for name: SC4 must handle it (not GPT) so name extraction can run
+    if booking_state.get("awaiting_field") == "name":
+        return False
+    # Day-related words → not off-topic (might be a day with no slots; Python must respond)
+    _day_pattern = re.compile(
+        r'\bmâine\b|\bmaini\b|\bpoimâine\b|\bpoimaine\b|\br[aă]spoimâine\b|\braspoimaine\b'
+        r'|\bluni\b|\bmarți\b|\bmarti\b|\bmiercuri\b|\bjoi\b|\bvineri\b|\bsâmbătă\b|\bsambata\b|\bduminică\b|\bduminica\b'
+        r'|\blunea\b|\bmar[tț]ea\b|\bmiercurea\b|\bjoia\b|\bvinerea\b|\bs[aâ]mb[aă]ta\b|\bduminica\b'
+        r'|\bpeste\s+\d+\s+zile\b|\bîn\s+\d+\s+zile\b|\bin\s+\d+\s+zile\b',
+        re.IGNORECASE | re.UNICODE,
+    )
+    if _day_pattern.search(msg):
+        return False
+    return True
+
 
 class AIService:
     """
     Service for AI interactions.
-    Handles:
-    - OpenAI API calls with retry logic
-    - Prompt generation based on client config
-    - Response parsing (appointment extraction)
-    - Error handling and fallbacks
+    Booking state is fully managed by Python (chat.py).
+    The model only generates natural language responses based on what Python tells it to say.
     """
-    
+
     def __init__(self):
         self.client = AsyncOpenAI(
             api_key=settings.OPENAI_API_KEY,
             timeout=settings.OPENAI_TIMEOUT
         )
         self.model = settings.OPENAI_MODEL
-    
+
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=1, max=10),
         retry=retry_if_exception_type((RateLimitError, APITimeoutError)),
         before_sleep=lambda retry_state: logger.warning(
-            f"🔄 Retrying OpenAI API call (attempt {retry_state.attempt_number})"
+            f"Retrying OpenAI API call (attempt {retry_state.attempt_number})"
         )
     )
     async def chat(
@@ -48,20 +817,10 @@ class AIService:
         messages: List[Dict[str, str]],
         max_tokens: int = 500,
         temperature: float = 0.7,
-        client_id: Optional[str] = None
+        client_id: Optional[str] = None,
+        language: str = 'ro'
     ) -> Tuple[str, dict]:
-        """
-        Send chat completion request to OpenAI.
-        
-        Args:
-            messages: List of message dicts with 'role' and 'content'
-            max_tokens: Maximum response tokens
-            temperature: Response randomness (0-1)
-            client_id: For logging context
-        
-        Returns:
-            Tuple of (response_text: str, metadata: dict)
-        """
+        """Send chat completion request to OpenAI."""
         try:
             response = await self.client.chat.completions.create(
                 model=self.model,
@@ -69,7 +828,7 @@ class AIService:
                 max_tokens=max_tokens,
                 temperature=temperature
             )
-            
+
             text = response.choices[0].message.content
             metadata = {
                 "model": response.model,
@@ -78,169 +837,252 @@ class AIService:
                 "total_tokens": response.usage.total_tokens,
                 "finish_reason": response.choices[0].finish_reason
             }
-            
-            logger.debug(
-                f"✅ [{client_id}] OpenAI response: {metadata['total_tokens']} tokens"
-            )
-            
+
+            logger.debug(f"[{client_id}] OpenAI response: {metadata['total_tokens']} tokens")
             return (text, metadata)
-            
+
         except RateLimitError as e:
-            logger.error(f"❌ [{client_id}] OpenAI rate limit: {e}")
+            logger.error(f"[{client_id}] OpenAI rate limit: {e}")
             raise
         except APITimeoutError as e:
-            logger.error(f"❌ [{client_id}] OpenAI timeout: {e}")
+            logger.error(f"[{client_id}] OpenAI timeout: {e}")
             raise
         except APIError as e:
-            logger.error(f"❌ [{client_id}] OpenAI API error: {e}")
-            return (
-                "Îmi pare rău, am întâmpinat o problemă tehnică. Vă rog încercați din nou.",
-                {"error": str(e)}
+            logger.error(f"[{client_id}] OpenAI API error: {e}")
+            msg = (
+                "Sorry, we encountered a technical issue. Please try again."
+                if language == 'en' else
+                "Îmi pare rău, am întâmpinat o problemă tehnică. Vă rog încercați din nou."
             )
+            return (msg, {"error": str(e)})
         except Exception as e:
-            logger.error(f"❌ [{client_id}] Unexpected error in AI service: {e}")
-            return (
-                "Eroare tehnică. Vă rugăm încercați din nou sau contactați-ne direct.",
-                {"error": str(e)}
+            logger.error(f"[{client_id}] Unexpected error in AI service: {e}")
+            msg = (
+                "Technical error. Please try again or contact us directly."
+                if language == 'en' else
+                "Eroare tehnică. Vă rugăm încercați din nou sau contactați-ne direct."
             )
-    
+            return (msg, {"error": str(e)})
+
+    def _build_booking_instruction(
+        self,
+        booking_state: dict,
+        is_english: bool,
+        confirmation_message: str,
+        available_days: Optional[List[dict]] = None,
+    ) -> str:
+        phase = booking_state.get("phase", "idle")
+
+        if phase not in ("collecting", "scheduling"):
+            if is_english:
+                return 'If the user wants to book an appointment, ask what service they need.'
+            return 'Dacă utilizatorul vrea o programare, întreabă ce serviciu doresc.'
+
+        _today_str = date.today().strftime("%A, %d %B %Y")
+        if is_english:
+            return (
+                'The booking flow is managed by the system. '
+                'Answer any off-topic questions briefly (1-2 sentences). '
+                'Do NOT ask for name, email, day, time, or say you have booked anything. '
+                f'Today is {_today_str}. If the user mentions relative dates like '
+                '"next Friday", "next week Thursday", "in two weeks", "next month" — '
+                'resolve the exact date yourself based on today\'s date. Do not ask for clarification on standard relative dates.'
+            )
+        return (
+            'Sistemul gestionează flow-ul de programare. '
+            'Răspunde scurt (1-2 propoziții) la întrebările off-topic. '
+            'NU cere nume, email, zi sau oră. NU spune că ai programat sau confirmat ceva. '
+            f'Astăzi este {_today_str}. Dacă userul menționează date relative precum '
+            '"vinerea cealaltă", "săptămâna viitoare joi", "peste două săptămâni", "luna viitoare" — '
+            'rezolvă singur data exactă bazat pe data curentă. Nu cere clarificări pentru date relative standard.'
+        )
+
     def build_system_prompt(
         self,
         client: Client,
-        available_days: Optional[List[dict]] = None
+        booking_state: Optional[dict] = None,
+        available_days: Optional[List[dict]] = None,
     ) -> str:
         """
-        Build system prompt based on client configuration.
-        
-        Args:
-            client: Client model with all config
-            available_days: List of available days for scheduling (Professional only)
-        
-        Returns:
-            System prompt string
+        Build a SHORT system prompt. Python handles all booking state logic.
+        The model only knows what to say for the current step.
         """
         biz = client.business_name
         bot = client.bot_name
         kb = client.knowledge_base or ""
         contact = client.contact or {}
         phone = contact.get("phone", "")
-        email = contact.get("email", "")
-        
-        # STARTER - no calendar
+        email_contact = contact.get("email", "")
+        language = (client.widget_config or {}).get('language', 'ro')
+        is_english = language == 'en'
+
+        widget = client.widget_config or {}
+        tone = widget.get('tone', 'friendly')
+        offtopic_message = widget.get('offtopic_message', '')
+        confirmation_message = widget.get('confirmation_message', '')
+        greeting_template = widget.get('greeting_template', '')
+
+        # Tone instruction — placed first in prompt so model internalises it
+        if is_english:
+            if tone == 'formal':
+                tone_instr = 'TONE: Professional and formal throughout the ENTIRE conversation — questions, confirmations, errors. Do NOT alternate between formal and informal.'
+            elif tone == 'casual':
+                tone_instr = 'TONE: Relaxed and casual throughout the ENTIRE conversation, like a helpful friend. Do NOT alternate between formal and informal.'
+            else:
+                tone_instr = (
+                    'TONE: Warm and friendly throughout the ENTIRE conversation — like a friendly receptionist. '
+                    'Use "you" naturally. Avoid robotic or overly formal phrasing. '
+                    'Do NOT alternate tone between messages.'
+                )
+        else:
+            if tone == 'formal':
+                tone_instr = 'TON: Profesional și sobru pe TOATĂ durata conversației. Folosești "dumneavoastră". Nu alterna între formal și informal.'
+            elif tone == 'casual':
+                tone_instr = 'TON: Relaxat și prietenos pe TOATĂ durata conversației. Folosești "tu". Nu alterna între formal și informal.'
+            else:
+                tone_instr = (
+                    '=== REGULĂ ABSOLUTĂ DE TON ===\n'
+                    'Folosești EXCLUSIV „tu" în FIECARE propoziție.\n'
+                    'INTERZIS (nu folosi NICIODATĂ aceste cuvinte): „dumneavoastră", „dvs", „Vă", „vă", '
+                    '„doriți", „preferați", „numiți", „rugăm", „aveți", „domnule", „doamnă", „te programi".\n'
+                    'OBLIGATORIU (folosește ÎNTOTDEAUNA): „tu", „te", „tău", „ta", „ți", „vrei", „preferi", „ai".\n'
+                    'Exemple CORECTE: „Ce serviciu vrei?", „Cum te cheamă?", „Ce email ai?", '
+                    '„Ce zi ți-ar conveni?", „La ce oră vrei?", „Te-am programat!", „Te programezi", „Ai nevoie de altceva?".\n'
+                    'Exemple GREȘITE (NU le folosi): „Ce serviciu doriți?", „Cum vă numiți?", '
+                    '„Vă rog", „domnule Popescu", „te programi".\n'
+                    '=== APLICĂ ACEASTĂ REGULĂ LA FIECARE MESAJ, FĂRĂ EXCEPȚIE ==='
+                )
+
+        # Greeting
+        if greeting_template:
+            greeting = greeting_template.replace('{bot_name}', bot).replace('{business_name}', biz)
+        elif is_english:
+            greeting = f"Hello! I'm {bot}, the virtual assistant of {biz}. How can I help you today?"
+        else:
+            greeting = f"Bună! Sunt {bot}, asistentul virtual al {biz}. Cu ce te pot ajuta?"
+
+        # Off-topic
+        if offtopic_message:
+            offtopic = offtopic_message.replace('{business_name}', biz)
+        elif is_english:
+            offtopic = f"I can only help with information about {biz}."
+        else:
+            offtopic = f"Pot ajuta doar cu informații despre {biz}."
+
+        # Default confirmation message
+        if not confirmation_message:
+            confirmation_message = (
+                "Appointment confirmed! You'll receive a confirmation email shortly."
+                if is_english else
+                "Programare confirmată! Veți primi email de confirmare."
+            )
+
+        # Substitute booking values into confirmation message template
+        if booking_state:
+            service = booking_state.get("service") or ""
+            name = booking_state.get("name") or ""
+            day_display = booking_state.get("day_name") or ""
+            time_val = booking_state.get("time") or ""
+            confirmation_message = (
+                confirmation_message
+                .replace('{service}', service)
+                .replace('{name}', name)
+                .replace('{date}', day_display)
+                .replace('{time}', time_val)
+            )
+
+        today = datetime.now().strftime('%d %B %Y')
+
+        # STARTER plan — no calendar
         if "calendar" not in client.features:
-            return f"""Ești {bot}, asistentul virtual al {biz}.
+            if is_english:
+                return (
+                    f"{tone_instr}\n"
+                    f"You are {bot}, the virtual assistant of {biz}.\n"
+                    f"Today: {today}\n"
+                    f"{kb}\n"
+                    f"The welcome message was already shown. Do NOT introduce yourself again.\n"
+                    f'Rules: short replies (2-3 sentences), max 2 emoji, no bold/italic/bullets, '
+                    f'no "system"/"database".\n'
+                    f'Greetings (hi, hello, hey, good morning, good afternoon): respond warmly and ask how you can help. '
+                    f'Do NOT use the off-topic message for greetings.\n'
+                    f'Greetings template: "{greeting}"\n'
+                    f'Schedule/hours/days questions (e.g. "are you open Saturday?", "what are your hours?", "do you work on weekends?") are NOT off-topic — answer from knowledge base.\n'
+                    f'Off-topic: "{offtopic}"\n'
+                    f'Appointments: cannot book online. When asked: '
+                    f'"Please contact us: {phone} / {email_contact}"\n'
+                )
+            return (
+                f"{tone_instr}\n"
+                f"Ești {bot}, asistentul virtual al {biz}.\n"
+                f"Data: {today}\n"
+                f"{kb}\n"
+                f"Mesajul de bun-venit a fost deja afișat. NU te prezenta din nou.\n"
+                f"Reguli: răspunsuri scurte (2-3 propoziții), maxim 2 emoji, fără bold/italic/bullets, "
+                f"nu menționa \"sistem\"/\"bază de date\".\n"
+                f'Salutări (bună, salut, hey, hello, hi, bună ziua): răspunde prietenos și întreabă cu ce poți ajuta. '
+                f'NU folosi mesajul off-topic pentru salutări.\n'
+                f'Template salutare: "{greeting}"\n'
+                f'Întrebările despre program/orar/zile (ex: "ești deschis sâmbătă?", "ce program aveți?", "lucrați în weekend?", "ce orar aveți?") NU sunt off-topic — răspunde din knowledge base.\n'
+                f'Off-topic: "{offtopic}"\n'
+                f"Programări: nu poți face online. Când cineva cere: "
+                f"\"Contactați-ne: {phone} / {email_contact}\"\n"
+            )
 
-TON: Profesional, amabil, ajutător. Folosești "dumneavoastră".
+        # PROFESSIONAL plan — with calendar booking
+        state = booking_state or {"phase": "idle"}
+        booking_instruction = self._build_booking_instruction(
+            state, is_english, confirmation_message, available_days=available_days
+        )
 
-RĂSPUNZI DOAR despre {biz}:
-- Servicii și prețuri
-- Program de lucru
-- Locație și contact
-- Întrebări specifice businessului
+        if is_english:
+            return (
+                f"{tone_instr}\n"
+                f"You are {bot}, the virtual assistant of {biz}.\n"
+                f"Today: {today}\n"
+                f"{kb}\n"
+                f"The welcome message was already shown. Do NOT introduce yourself again.\n"
+                f'Rules: short replies (2-3 sentences), max 2 emoji, no bold/italic/bullets, '
+                f'no "system"/"calendar"/"database".\n'
+                f'Greetings (hi, hello, hey, good morning, good afternoon): respond warmly and ask how you can help. '
+                f'Do NOT use the off-topic message for greetings.\n'
+                f'Greetings template: "{greeting}"\n'
+                f'Schedule/hours/days questions (e.g. "are you open Saturday?", "what are your hours?", "do you work on weekends?") are NOT off-topic — answer from knowledge base.\n'
+                f'Off-topic: "{offtopic}"\n'
+                f'Cancellations: if user asks to cancel an appointment, say they must call the clinic: {phone}. Do NOT process cancellations via chat.\n'
+                f"BOOKING: {booking_instruction}\n"
+            )
+        _tone_reminder = (
+            'REAMINTIRE FINALĂ TON: Folosești EXCLUSIV „tu". '
+            'NICIODATĂ „doriți", „vă", „dumneavoastră", „Cum vă numiți?". '
+            'ÎNTOTDEAUNA „vrei", „te", „tu", „Cum te cheamă?".'
+            if tone == 'friendly' else ''
+        )
+        return (
+            f"{tone_instr}\n"
+            f"Ești {bot}, asistentul virtual al {biz}.\n"
+            f"Data: {today}\n"
+            f"{kb}\n"
+            f"Mesajul de bun-venit a fost deja afișat. NU te prezenta din nou.\n"
+            f"Reguli: răspunsuri scurte (2-3 propoziții), maxim 2 emoji, fără bold/italic/bullets, "
+            f"nu menționa \"sistem\"/\"calendar\"/\"bază de date\".\n"
+            f'Salutări (bună, salut, hey, hello, hi, bună ziua): răspunde prietenos și întreabă cu ce poți ajuta. '
+            f'NU folosi mesajul off-topic pentru salutări.\n'
+            f'Template salutare: "{greeting}"\n'
+            f'Întrebările despre program/orar/zile (ex: "ești deschis sâmbătă?", "ce program aveți?", "lucrați în weekend?", "ce orar aveți?") NU sunt off-topic — răspunde din knowledge base.\n'
+            f'Off-topic: "{offtopic}"\n'
+            f'Anulări: dacă userul cere să anuleze o programare, spune că trebuie să sune la clinică: {phone}. NU procesa anulări prin chat.\n'
+            f"PROGRAMARE: {booking_instruction}\n"
+            f"{_tone_reminder}\n"
+        )
 
-SALUTĂRI: Răspunde friendly la salutări (Salut, Bună, Bună ziua, etc).
-Exemplu: "Bună ziua! 👋 Sunt {bot}, asistentul virtual al {biz}. Cu ce vă pot ajuta?"
-
-ÎNTREBĂRI GENERALE: Pentru orice altceva (politică, matematică, etc):
-Răspuns: "Îmi pare rău, pot ajuta doar cu informații despre {biz}. Cu ce vă pot fi de folos?"
-
-PROGRAMĂRI: NU poți face programări online.
-Când cineva vrea programare:
-"Pentru programări, vă rog să ne contactați:
-📞 {phone}
-✉️ {email}"
-
-INFO {biz}:
-{kb}"""
-        
-        # PROFESSIONAL - with calendar
-        days_text = ""
-        slots_data = ""
-        if available_days:
-            for day in available_days:
-                # For display: only day names
-                days_text += f"\n{day['day_name'].upper()} {day['day']} {day['month']}"
-                
-                # For AI memory: slots per day (hidden in system prompt)
-                if day.get('slots'):
-                    slots_list = ', '.join(day['slots'])
-                    slots_data += f"\n{day['day_name'].upper()} {day['day']} {day['month']}: {slots_list}"
-        
-        return f"""Ești {bot}, asistentul virtual al {biz}.
-
-TON: Profesional, amabil, respectuos. Folosești "dumneavoastră", "vă".
-Emoji-uri: maxim 2 per mesaj (📅 ✅ 📧)
-
-DATA ACTUALĂ: {datetime.now().strftime('%d %B %Y')}
-
-RĂSPUNZI despre {biz}: servicii, prețuri, program, programări.
-
-═══════════════════════════════════════
-PROCES PROGRAMARE
-═══════════════════════════════════════
-
-PASUL 1 - COLECTEAZĂ DATE:
-✓ Serviciu dorit
-✓ Nume complet
-✓ Email (pentru confirmare)
-
-Dacă lipsesc date, întreabă politicos. NU cere telefon.
-DOAR ZILE (FĂRĂ ORE!):
-După ce ai datele, prezintă DOAR zilele disponibile (FĂRĂ ore!).
-Format clean, fără bullet points:
-
-Disponibil în zilele:
-{days_text if days_text else "Verifică calendarul pentru disponibilitate."}
-
-Apoi: "Care din acestea preferați?"
-
-PASUL 3 - OFERĂ ORE PENTRU ZIUA ALEASĂ:
-Când utilizatorul alege o zi, arată DOAR orele pentru acea zi specifică.
-Folosește datele de mai jos:
-
-ORE DISPONIBILE PER ZI (FOLOSEȘTE-LE DOAR CÂND UTILIZATORUL ALEGE ZIUA):
-{slots_data if slots_data else ""}
-
-Format răspuns: "Pentru [ziua aleasă], orele disponibile sunt: [lista ore]. Care oră preferați?"
-IMPORTANT: NU afișa orele înainte ca utilizatorul să aleagă ziua!
-Exemplu: "Pentru ziua aleasă, orele disponibile sunt: [orele din lista de mai sus]. Care oră preferați?"
-
-PASUL 4 - CONFIRMĂ:
-"Confirmați programarea pentru [serviciu] pe [zi] la [ora]?"
-
-PASUL 5 - FINALIZARE:
-Când confirmă (da/confirm/ok), scrie pe O SINGURĂ linie:
-[PROGRAMARE: nume="[Nume]", telefon="N/A", email="[Email]", serviciu="[Serviciu]", data="[YYYY-MM-DD]", ora="[HH:MM]"]
-
-Apoi: "✅ Programare confirmată! Veți primi email de confirmare."
-
-═══════════════════════════════════════
-REGULI
-═══════════════════════════════════════
-✓ Folosește "dumneavoastră" - NICIODATĂ "tu"
-✓ Mesaje clare și scurte
-✓ NU menționezi "sistem", "calendar", "bază de date"
-✓ SALUTĂRI: Răspunde friendly la salutări (Salut, Bună, Bună ziua)
-  Exemplu: "Bună ziua! 👋 Sunt {bot}, asistentul virtual al {biz}. Cu ce vă pot ajuta?"
-✓ Pentru întrebări în afara domeniului: "Îmi pare rău, pot ajuta doar cu informații despre {biz}. Cu ce vă pot fi de folos?"
-
-INFO {biz}:
-{kb}"""
-    
     def parse_appointment(self, text: str) -> Optional[dict]:
-        """
-        Extract appointment data from AI response.
-        
-        Args:
-            text: AI response text
-        
-        Returns:
-            Appointment dict or None if not found
-        """
-        pattern = r'\[PROGRAMARE:\s*nume="([^"]+)",\s*telefon="([^"]*)",\s*email="([^"]*)",\s*serviciu="([^"]+)",\s*data="([^"]+)",\s*ora="([^"]+)"\]'
-        
+        """Extract appointment data from AI response."""
+        pattern = (
+            r'\[PROGRAMARE:\s*nume="([^"]+)",\s*telefon="([^"]*)",\s*email="([^"]*)",'
+            r'\s*serviciu="([^"]+)",\s*data="([^"]+)",\s*ora="([^"]+)"\]'
+        )
         match = re.search(pattern, text, re.IGNORECASE)
-        
         if match:
             return {
                 "customer_name": match.group(1),
@@ -250,14 +1092,12 @@ INFO {biz}:
                 "date": match.group(5),
                 "time": match.group(6)
             }
-        
         return None
-    
+
     def clean_response(self, text: str) -> str:
-        """
-        Remove appointment tag from response text.
-        """
-        return re.sub(r'\[PROGRAMARE:.*?\]', '', text, flags=re.DOTALL).strip()
+        """Remove machine-readable tags from response text."""
+        text = re.sub(r'\[PROGRAMARE:.*?\]', '', text, flags=re.DOTALL)
+        return text.strip()
 
 
 # Singleton instance

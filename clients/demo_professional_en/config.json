@@ -1,0 +1,57 @@
+{
+  "client_id": "demo_professional_en",
+  "business_name": "Demo Dental Practice FlowzyAI",
+  "business_type": "dental",
+  "bot_name": "AI Assistant",
+  "plan": "professional",
+  "slot_duration_minutes": 30,
+  "active": true,
+  "service_durations": {
+    "consultation": 30,
+    "emergency consultation": 30,
+    "dental cleaning": 45,
+    "ultrasonic cleaning": 60,
+    "professional whitening": 90,
+    "simple filling": 45,
+    "medium filling": 60,
+    "simple extraction": 30,
+    "root canal treatment": 90,
+    "ceramic crown": 60,
+    "dental implant": 120
+  },
+  "schedule": {
+    "monday": {"open": "08:00", "close": "18:00"},
+    "tuesday": {"open": "08:00", "close": "18:00"},
+    "wednesday": {"open": "08:00", "close": "18:00"},
+    "thursday": {"open": "08:00", "close": "18:00"},
+    "friday": {"open": "08:00", "close": "16:00"},
+    "saturday": null,
+    "sunday": null
+  },
+  "widget_config": {
+    "primary_color": "#0077CC",
+    "bot_avatar": "🦷",
+    "welcome_message": "Hello! I'm the virtual assistant for Demo Dental Practice. I can help you with information or booking an appointment.",
+    "header_title": "Demo Dental Practice — AI Assistant",
+    "language": "en"
+  },
+  "contact": {
+    "phone": "+44 20 0000 0001",
+    "email": "demo@flowzyai.ro",
+    "address": "2 Example Street, London"
+  },
+  "email_config": {
+    "smtp_host": "smtp.gmail.com",
+    "smtp_port": 587,
+    "smtp_user": "",
+    "smtp_pass": "",
+    "from_email": ""
+  },
+  "email_template": {
+    "subject": "✅ Appointment Confirmation - Demo Dental Practice FlowzyAI",
+    "body": "Dear {client_name},\n\nYour appointment at Demo Dental Practice has been confirmed.\n\n📅 Date: {date}\n🕐 Time: {time}\n🦷 Service: {service}\n📍 Address: {address}\n\n⚠️ Please arrive 10 minutes early.\n\nTo reschedule or cancel: {phone}\n\nWe look forward to seeing you!\n{business_name}"
+  },
+  "calendar_config": {
+    "calendar_id": "primary"
+  }
+}
