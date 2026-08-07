@@ -26,7 +26,7 @@ from pathlib import Path
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-SCOPES = ['https://www.googleapis.com/auth/calendar']
+SCOPES = ['https://www.googleapis.com/auth/calendar.events']
 
 
 def setup_calendar(client_id: str):
@@ -54,7 +54,7 @@ def setup_calendar(client_id: str):
     print("   whose calendar should receive bookings.\n")
 
     flow = InstalledAppFlow.from_client_secrets_file(str(credentials_path), SCOPES)
-    creds = flow.run_local_server(port=0)
+    creds = flow.run_local_server(port=0, access_type='offline', prompt='consent')
 
     # Save token pickle
     token_path.parent.mkdir(exist_ok=True)

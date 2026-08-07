@@ -69,7 +69,7 @@ class CalendarService:
     - Timezone handling (DST aware)
     """
     
-    SCOPES = ['https://www.googleapis.com/auth/calendar']
+    SCOPES = ['https://www.googleapis.com/auth/calendar.events']
     
     def __init__(self, client: Client):
         self.client = client
