@@ -1,8 +1,9 @@
 # BACKEND-ROADMAP.md
 
-Ten tasks. Ordered by what hurts a paying customer first, with one exception:
-the test harness (T1) comes early because everything after it is unprovable
-without it.
+Ordered by what hurts a paying customer first, with one exception: the test
+harness (T1) comes early because everything after it is unprovable without
+it. **[CORRECTED 2026-08-17]** "Ten tasks" is stale — T0.5-T0.8 and T7.5-T7.6
+were added later; count the headings, don't trust this line.
 
 Do not reorder. Do not merge tasks. Do not start a task before its predecessor
 is marked done in BACKEND-STATE.md.
@@ -41,8 +42,11 @@ matters while it is open.
 - correct key → 200, returns only that client's rows
 - global admin key → 200 (override preserved)
 - comparison uses `secrets.compare_digest`, not `==`
-- key never appears in any log line or any response except the client-creation
-  response, once
+- key never appears in any log line or any HTTP response. **[CORRECTED
+  2026-08-17]** the original wording ("...except the client-creation
+  response, once") referenced an endpoint that does not exist in this
+  codebase — closed by D7: clients are only ever created via folder sync,
+  never surfaced over HTTP
 - tests exist that fail if the dependency is removed from any of the three
   endpoints
 - `pytest -q` green
@@ -53,6 +57,265 @@ rg "verify_client_key" app/routers/appointments.py
 rg -n "api_key" app/ --type py | rg -i "log|print"   # must return nothing
 pytest tests/ -q
 ```
+
+---
+
+## T0.5 — Green suite
+
+**Why.** 26 pre-existing failures make "no new failures introduced"
+(BACKEND.md §8, definition of done) unverifiable as a baseline. Everything
+after this is unprovable while the baseline is red.
+
+**In scope**
+- `session_service.py::get_booking_state()`: implement properly — JSON
+  handling on read, `json.dumps` on write, partial-state defaults-merging,
+  migration of an old day-dict-format row, unknown-phase reset to idle. The
+  contract is in `BOOKING_MEMORY_FIX.md`. Clears the 7 `TestGetBookingState`
+  failures.
+- The stale email-overwrite test
+  (`TestExtractAllFields::test_does_not_overwrite_existing_email`): update
+  the assertion. Per BACKEND.md §4, argue in writing why the original
+  assertion was wrong before changing it — that written argument is what
+  becomes D8 in BACKEND-DECISIONS.md; D8 does not exist yet, this task is
+  what creates it.
+- The 12 `ai_service.py` failures for unwritten per-field instruction text
+  (`TestOneFieldAtATime`, `TestBugFix2AvailableDaysInInstruction`): mark
+  `xfail(strict=True)`, each with a reason string naming T0.6. `strict=True`
+  is what makes them fail loudly the moment T0.6 makes them pass, forcing
+  the mark's removal rather than letting it rot silently. This policy is
+  recorded as D9 in BACKEND-DECISIONS.md — D9 does not exist yet either;
+  this task is what creates it.
+- The 6 old-or-wrong failures: 3 assert 403 where the route deliberately
+  returns 404 (`app/routers/appointments.py:115-117`); 1 missing
+  `X-Admin-Key`; 1 rate-limit headers; 1 `test_delete_customer_data`
+  (KeyError), still uninvestigated. For each, argue in writing whether the
+  test or the code is wrong.
+
+**Out of scope**
+- writing the per-field instruction text itself — that is T0.6
+- any change to `chat.py`
+- any change to application behaviour — if a "6 old-or-wrong" investigation
+  concludes the *code* is wrong, that is a finding for BACKEND-STATE.md, not
+  a fix made in this task
+
+**Note.** The suite currently takes over 5 minutes and the process does not
+exit on its own after finishing (Session 1 Findings, BACKEND-STATE.md). Not
+T0.5's job to fix — budget for it.
+
+**Acceptance**
+- `pytest -q` green, with xfails counted and listed
+- every assertion change has a written justification in
+  BACKEND-DECISIONS.md (D8 at minimum)
+- no test deleted or skipped
+- the `xfail` marks name T0.6 in their reason strings
+
+**Verify**
+```
+pytest -q
+pytest -q -rX     # list xfails explicitly
+```
+
+---
+
+## T0.6 — Per-field booking instruction text
+
+**Why.** `_build_booking_instruction()` branches on phase and language but
+contains no per-field text, so GPT phrases each question itself. That is why
+the greeting repeats identically and why an email change happens silently
+(see T0.7). The state machine underneath is implemented and correct
+(BACKEND.md §3) — this task is about what the bot says, not how it decides.
+
+**APPROVAL GATE, and it is the strongest one in this roadmap.** The Romanian
+wording is supplied by Dobre. Do not write, invent, translate or improve
+Romanian customer-facing text. Wait for the table.
+
+**In scope**
+- per-field instruction text for service, name, email, day, time
+- day and slot listing format
+- the anti-invention constraint: the bot must never state a slot that is not
+  in `day_slots`
+- English equivalents, mirroring the supplied Romanian
+
+**Out of scope**
+- `chat.py`, the state machine, the short-circuits, any new short-circuit
+
+**Acceptance**
+- the 12 `xfail(strict=True)` tests from T0.5 now pass, and their marks are
+  removed in the same session
+- zero GPT calls on a clean booking (D5) still holds
+- no wording appears in the code that was not supplied at the approval gate
+
+---
+
+## T0.7 — Three observed conversation defects
+
+Found by Dobre in manual runs through the real widget. Each needs a defined
+behaviour before a fix.
+
+1. Repeated greeting: greeting twice produces an identical reply. Locate
+   where a greeting is handled and report whether this is a short-circuit or
+   GPT.
+2. Silent email change: when the visitor supplies a new email mid-flow, the
+   change is stored with no acknowledgement. Needs an explicit confirmation
+   line.
+3. Business phone in the final confirmation, per D10 — the confirmation must
+   tell the customer to call the business to reschedule, since the bot
+   deliberately does not modify bookings. Check whether a phone field exists
+   on `Client` and report; if it does not, that is a finding, not a column
+   you add here.
+
+**APPROVAL GATE.** Same as T0.6 — Romanian wording comes from Dobre.
+
+**Out of scope**
+- adding a phone column to `Client` if one does not exist — report it as a
+  finding instead
+
+---
+
+## T0.8 — Repair migration 006
+
+`alembic_version.version_num` is VARCHAR(32); revision id
+`006_add_service_durations_to_clients` is 36 characters. The chain therefore
+cannot run on any Postgres, including a local Docker one — verified this
+session: SQLite does not enforce the VARCHAR(32) bound (which is why the
+chain runs locally today), Postgres does.
+
+**Why.** Not a production task. T1 requires a Postgres-capable harness
+because `.with_for_update()` is a no-op on SQLite and the double-booking
+guard cannot be proven otherwise (D2). T0.8 blocks T1.
+
+**In scope**
+- making the full chain 001→007 run clean on a local Postgres
+
+**Out of scope**
+- Railway, the production database, the EU region migration
+
+**Acceptance**
+- the whole chain applies to an empty local Postgres and `alembic current`
+  reports `007`
+- the migration is shown in full before anything is run (BACKEND.md §4)
+
+**Sequencing note.** Production is still SQLite on an ephemeral
+filesystem — this task does not change that and does not touch production.
+
+---
+
+## T0.9 — Out-of-flow language audit
+
+**Why.** T0.6 fixes what the bot says inside the booking flow. Everything
+outside it — questions before a booking starts, off-topic turns mid-flow
+(`_is_offtopic_collecting`), and anything no short-circuit recognises — is
+governed by the general system prompt, which T0.6 does not touch. Two
+registers in one conversation is a visible defect.
+
+This is a read-and-report task, not a rewrite. The refusal behaviour already
+exists and works.
+
+**In scope**
+- locate the general system prompt and report where it lives
+- register check: it must address the customer as "dumneavoastră", matching
+  T0.6. Report any informal phrasing found; do not change it yet
+- symptom questions: the existing refusal covers questions the bot does not
+  know the answer to. It does not cover a question the bot believes it can
+  answer — "mă doare măseaua de trei zile, e grav?" is about the business,
+  so the refusal rule does not fire, and GPT may answer from general
+  knowledge. For a dental or aesthetic clinic that is medical advice from a
+  chatbot. Report whether anything in the prompt prevents it
+- report whether the prompt forbids: inventing prices or services absent
+  from the knowledge base, promising or implying appointment slots, and
+  claiming the bot can modify or cancel an existing booking (D10 — it
+  cannot)
+
+**Out of scope**
+- `_build_booking_instruction()` and everything in T0.6
+- `app/routers/chat.py`
+- writing new Romanian text — any wording gap found is reported to Dobre,
+  who supplies the text
+
+**Acceptance**
+- a written report of what the general prompt does and does not currently
+  constrain
+- each gap listed as a separate finding in BACKEND-STATE.md
+- no text changed in this task
+
+---
+
+## T0.10 — Turn classification: questions, retractions, language coverage
+
+**Why.** A message arriving mid-flow is currently assumed to be a field
+value. Everything that is not — a question, a retraction, an abort — is
+handled late, inconsistently, or not at all. This task fixes how a turn is
+classified, once, rather than adding another special case each time one is
+found.
+
+Confirmed defect (verified in the widget by Dobre, and traced in code):
+field extraction runs at `chat.py:317`; the off-topic detector runs at
+`chat.py:1126`, roughly 800 lines later, and is short-circuited by
+`and not extracted`. So "cat costa detartrajul?" while the bot awaits the
+SERVICE field sets `service = "detartraj"` and advances, never recognising
+the message as a question. The customer asked a price and got booked.
+
+**APPROVAL GATE, before any code.** Bring:
+- the classification order you propose, as a short ordered list
+- for each of items 2, 3 and 5 below, the current behaviour and the
+  proposed behaviour
+- the language-coverage table from item 4
+- what could regress, specifically: which existing short-circuits stop
+  firing if classification moves earlier
+
+Romanian customer-facing wording comes from Dobre, as in T0.6. Wait for the
+table.
+
+**In scope**
+1. Ordering. Classify the turn before extracting from it. A message
+   recognised as a question must not have its field value harvested as if
+   it were an answer. Report the minimum change that achieves this — do
+   not restructure the handler.
+2. Retraction without replacement. "nu mai vreau detartraj" with no
+   substitute is not an abort, not a negation of a confirmation, and not a
+   new value, so nothing currently handles it. Expected behaviour: clear
+   that one field, keep every other field already collected, re-ask for
+   the cleared one. Do not restart the booking.
+3. Service change WITH replacement. `chat.py:274-303` claims to handle
+   this. Verify it actually does, end to end, and report. If it works, it
+   stays untouched and gains a test.
+4. Language coverage audit. Every Python detector that matches Romanian
+   keywords must be checked for its English equivalent, since clients run
+   in both languages. At minimum: `_is_abort`, `_is_negation`,
+   `_is_simple_affirmation`, `_is_offtopic_collecting`, and the
+   azi/mâine/poimâine/răspoimâine short-circuits (`chat.py:384-520`). For
+   each, report which languages it covers today. Where a language is
+   missing, that is a defect, not a feature request.
+5. Answering from the knowledge base mid-flow. Once a question is
+   correctly classified, the bot answers from that client's knowledge base
+   — briefly — and re-asks the current field IN THE SAME MESSAGE, so the
+   flow is never handed back empty. The bot must not invent a price, a
+   service, a duration or a slot that is not in the knowledge base. For
+   dental and aesthetic clients it must not answer symptom questions at
+   all; those go to the phone number.
+
+**Out of scope**
+- `_build_booking_instruction()` and everything in T0.6
+- the general system prompt (T0.9)
+- the booking state machine's phases and transitions
+
+**Acceptance**
+- a question naming a service does not set that service
+- a question mid-flow is answered and the current field is re-asked in one
+  message
+- `awaiting_field` is unchanged after a question is answered
+- a retraction clears one field and preserves the rest
+- a service change with a replacement still works
+- every detector covers both RO and EN, proven per detector by test
+- GPT call count is asserted in every test in this task — D5 must survive;
+  a classification change that routes ordinary turns to GPT is a
+  regression even if the conversation still reads well
+- the three manual widget scenarios still pass
+
+**Sequencing.** After T0.6 (so wording is settled) and T0.9 (so the general
+prompt's constraints are known). Before T1 — T1's harness and T2/T3's
+scenario suites both encode turn-handling behaviour, and encoding it before
+this task is fixed means writing tests against a known defect.
 
 ---
 
@@ -248,11 +511,17 @@ This task produces the numbers the privacy policy will state. **No legal text is
 written before this task is done.** Publishing "12 months" before the deletion
 job exists is a promise broken on day one.
 
+**Scope expanded per D13.** Conversation retention is now a decided number —
+30 days from creation — not an open question for this task to propose. T7
+must implement and enforce it, not merely propose a period for `ChatSession`
+rows. See D13 in BACKEND-DECISIONS.md.
+
 **In scope**
 - confirm whether `cleanup_usage.py` runs in production at all, or is a file that
   merely exists
-- a deletion job covering `Appointment` and `ChatSession` rows, with a concrete
-  retention period
+- a deletion job covering `Appointment` and `ChatSession` rows; `ChatSession`
+  retention is fixed at 30 days from creation per D13, `Appointment` retention
+  is proposed at the APPROVAL GATE below
 - log rotation and a retention period for `logs/*.log`
 - stop logging raw customer messages at INFO; gate behind DEBUG or redact
 - Railway log retention — find out what it is, record it
@@ -270,6 +539,95 @@ be different numbers. Bring both.
 - log files rotate with a size or age cap
 - BACKEND-FACTS.md is updated with the final numbers
 - the manual GDPR-erasure endpoint still works and now covers sessions too
+
+---
+
+## T7.5 — Job scheduler
+
+**Why.** Blocks the 24h appointment reminder, the monthly frequent-questions
+report, and later the Business-tier one-click confirmation. None of those can
+be built without it. See D14 in BACKEND-DECISIONS.md.
+
+**Sequencing.** Strictly after the Postgres migration is complete — a
+scheduler that persists its state cannot run on an ephemeral SQLite file. See
+D14.
+
+**In scope**
+- choosing the scheduling mechanism (see APPROVAL GATE)
+- scheduled jobs must survive process restarts — a redeploy must not lose
+  pending work
+- scheduled jobs must not double-fire — the same job must not execute twice
+  for the same target
+
+**Out of scope**
+- implementing any of the jobs themselves
+
+**APPROVAL GATE.** The application is a single gunicorn service with no
+separate worker process and no queue. Do not select an approach — enumerate
+the candidate approaches with their trade-offs given that constraint,
+including what each requires in terms of new infrastructure, and stop for
+approval.
+
+**Acceptance**
+- a scheduled job's due state survives a process restart
+- a test proves the same job does not fire twice for the same target
+- the chosen mechanism is approved in writing before implementation begins
+
+---
+
+## T7.6 — Missed-lead alert
+
+Professional tier only. Independent of T7.5 — it hooks onto the existing
+hourly session-cleanup path rather than introducing scheduling.
+
+**In scope**
+- detecting, at cleanup time, a session that expired without producing a
+  booking and had progressed far enough to have captured at least the
+  service or the name
+- an email to the business owner containing: which step of the booking flow
+  the visitor stopped at, which fields the visitor had supplied, and the
+  visitor's email address if one was given
+- gating the alert on the client's plan being Professional
+
+**Out of scope**
+- everything in T7.5
+- the monthly frequent-questions report
+
+**Acceptance**
+- a session that produced a booking never triggers an alert
+- a session that captured nothing beyond the greeting never triggers an alert
+- an alert is sent at most once per session, ever
+- the alert is gated on the client's plan being Professional
+
+**OPEN QUESTION (a).** Once D13 lands, sessions are no longer deleted at
+expiry — they survive 30 days. An hourly pass over expired-and-unconverted
+sessions will therefore match the same rows on every run for up to 30 days
+unless something records "already alerted" per session. T7.6 needs that
+marker (e.g. a flag or timestamp set at alert time) to fire once per session,
+not once an hour for 30 days. This is a schema question for T7.6's design,
+not something this documentation pass resolves.
+
+**OPEN QUESTION (b).** Checked directly against the code: `main.py:70-73`
+carries the comment "TODO: Add scheduler for backups, reminders, etc." and,
+two lines below it, starts `cleanup_expired_sessions()`
+(`app/routers/chat.py:62-71`) via `asyncio.create_task()`. That function is a
+real periodic background loop — `while True: ... await asyncio.sleep(3600)` —
+not something invoked lazily on incoming requests. The TODO comment refers to
+a general-purpose scheduler that does not exist yet (that gap is T7.5); it
+does not mean this hourly loop is fake. So T7.6's premise — that it is
+independent of T7.5 — holds: this loop already runs today, unconditionally,
+without T7.5 existing.
+
+**OPEN QUESTION (c).** `Procfile` and `railway.json` both set
+`gunicorn main:app -w 4 -k uvicorn.workers.UvicornWorker ...` — 4 workers,
+1 Railway replica (`numReplicas: 1`), so 4 worker processes today.
+`cleanup_expired_sessions()` is started with `asyncio.create_task()` inside
+the application process (`main.py:72-73`), so each of the 4 workers runs its
+own independent hourly loop against the same database. With no coordination
+between workers, a naive T7.6 implementation would match the same expired,
+unconverted session in up to 4 separate loops and send the missed-lead alert
+up to 4 times for one visitor. Not solved here — this is a T7.6 design
+question, alongside (a).
 
 ---
 
@@ -332,3 +690,6 @@ Small, last, cheap.
 | Reminder emails | Not sold, not promised, not built |
 | Business tier / multi-calendar | Product, not hardening |
 | Provision `credentials/credentials.json` onto the server out of band on every fresh deploy | Deploy-time task, not code — the file is `.gitignore`d and must be manually placed on the server, or Google Calendar auth fails entirely at startup. See BACKEND-FACTS.md §7. |
+| Monthly frequent-questions report (Starter) | Blocked by T7.5 (job scheduler) and D13 (30-day conversation retention — the report needs a month of rows to summarize). |
+| Multi-calendar and per-specialist routing (Business) | Blocked by a schema change — the current data model assumes exactly one calendar per client. |
+| One-click confirmation 48h before the appointment (Business) | Blocked by T7.5 (job scheduler). |

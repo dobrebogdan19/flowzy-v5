@@ -101,6 +101,154 @@ List every file you changed and why. Show me the migration before running it.
 
 ---
 
+## T0.5 — Green suite
+
+```
+CONTEXT
+SomehowAI backend. `pytest -q` currently reports 26 failed, 299 passed, 3
+skipped — this is the current baseline, not a new regression. Per
+docs/BACKEND.md §8, "no new failures introduced" is the definition of done
+for every task after this one, which is unprovable while the baseline itself
+is red.
+
+PROBLEM
+The 26 failures break into three groups:
+1. 7 in tests/test_collected_hint.py::TestGetBookingState — testing
+   behaviour app/services/session_service.py::get_booking_state() does not
+   implement: invalid-JSON handling, defaults-merging for a partial state,
+   migration of an old day-dict-format row, reset-to-idle for an unknown
+   phase. The contract for what it should do is in BOOKING_MEMORY_FIX.md.
+2. 12 in tests/test_collected_hint.py (TestOneFieldAtATime,
+   TestBugFix2AvailableDaysInInstruction) — testing per-field instruction
+   text that app/services/ai_service.py::_build_booking_instruction() does
+   not yet produce. Writing that text is T0.6, not this task — Romanian
+   wording is supplied by Dobre, not invented by you.
+3. 1 stale test
+   (TestExtractAllFields::test_does_not_overwrite_existing_email) and 6
+   failures that are old or simply asserting the wrong thing: 3 expect 403
+   where app/routers/appointments.py:115-117 deliberately returns 404 on
+   cross-tenant cancel/complete; 1 calls GET /api/usage/{client_id} without
+   the X-Admin-Key it has required since before T0; 1 rate-limit-headers
+   test; 1 test_delete_customer_data failing with a KeyError, not yet
+   investigated by anyone.
+
+TASK
+1. Implement get_booking_state() per the BOOKING_MEMORY_FIX.md contract.
+   Clears group 1.
+2. For group 2, do NOT write the instruction text. Mark each of the 12
+   tests xfail(strict=True), with a reason string that names T0.6 (e.g.
+   "unimplemented until T0.6 — per-field booking instruction text").
+   strict=True means the mark itself fails the moment the test starts
+   passing, so it can't silently rot once T0.6 lands.
+3. For the stale email-overwrite test: read what it asserts and what the
+   code does, and write down, in your own words, why the original assertion
+   is wrong, before changing it. This written argument becomes decision D8
+   in docs/BACKEND-DECISIONS.md — it does not exist yet; you are creating
+   it.
+4. For each of the 6 old-or-wrong failures: investigate and write down
+   whether the test or the application code is wrong, with your reasoning.
+   Where the code is what's wrong, do NOT fix it — write it into the
+   Findings section of docs/BACKEND-STATE.md instead and leave the test
+   failing or xfail'd, referencing that finding. Only change tests you've
+   concluded are themselves wrong.
+
+CONSTRAINTS
+Per docs/BACKEND.md §4: no deleting or skipping a test, no weakening an
+assertion without the written argument above, no touching chat.py, no
+change to application behaviour. The suite takes over 5 minutes and the
+process does not exit on its own when it's done (known, pre-existing,
+documented in BACKEND-STATE.md Findings) — that's expected, not something to
+chase.
+
+OUTPUT
+pytest -q output with xfails counted. For each of the 26 original failures,
+say whether it became xfail, was fixed, or was flagged as a code-side
+finding, and why. List the BACKEND-DECISIONS.md entries you added (D8 at
+minimum; D9 for the xfail-strict policy).
+```
+
+---
+
+## T0.6 — Per-field booking instruction text
+
+Not written yet, on purpose. The Romanian customer-facing wording table has
+to come from Dobre before this prompt can say what the bot actually says —
+writing it now would either leave the wording blank (useless) or invite
+Claude Code to invent Romanian text, which T0.6's own approval gate forbids.
+Ask for this prompt once that table exists.
+
+---
+
+## T0.7 — Three observed conversation defects
+
+Same reason as T0.6: two of its three items (the silent-email-change
+acknowledgement, the business-phone confirmation line) need Dobre's Romanian
+wording at the same approval gate. Ask for this prompt once that table
+exists.
+
+---
+
+## T0.8 — Repair migration 006
+
+```
+CONTEXT
+SomehowAI backend, Alembic migrations 001-007. alembic_version.version_num
+is VARCHAR(32). Revision id "006_add_service_durations_to_clients" is 36
+characters — 4 over the column width. SQLite does not enforce VARCHAR length
+so the chain runs locally without complaint; PostgreSQL does enforce it, so
+the same chain cannot apply to any Postgres database, local Docker Postgres
+included.
+
+PROBLEM
+T1 requires a Postgres-capable test harness — .with_for_update() is a no-op
+on SQLite, so the double-booking guard (D2 in docs/BACKEND-DECISIONS.md)
+cannot be proven any other way. Right now the migration chain itself blocks
+standing up that Postgres database at all.
+
+TASK
+Make the full 001 through 007 chain apply cleanly to an empty local Postgres
+database. The likely fix is renaming migration 006's revision id to
+something under 32 characters and updating the down_revision references
+that point to it in 006 and 007 — but confirm the actual chain and dependent
+references before changing anything, don't assume.
+
+CONSTRAINTS
+This is local-only. Do not touch Railway, the production database, or the
+EU-region migration question. Per docs/BACKEND.md §4, show me the migration
+changes in full before running anything against any database, local
+Postgres included.
+
+OUTPUT
+The diff for whichever migration file(s) changed. `alembic current` output
+against the local Postgres showing `007` as head. Confirmation that the
+existing local SQLite chain still applies cleanly too (a revision-id rename
+must not break the already-applied SQLite chain).
+```
+
+---
+
+## T0.9 — Out-of-flow language audit
+
+Not written yet, on purpose. T0.9 is a read-and-report task — its output is
+a list of gaps in the general system prompt (register, symptom questions,
+invented prices/slots, the D10 modify/cancel claim), not a fix. Whether any
+of those gaps need new Romanian wording, and what that wording is, is only
+known after the audit reports which gaps are real. Writing a prompt now
+would be prescribing a fix before the audit exists to say one is needed. Ask
+for this prompt once T0.9's report is in.
+
+---
+
+## T0.10 — Turn classification: questions, retractions, language coverage
+
+Not written yet, on purpose. T0.10 has its own approval gate — the
+classification order, the item 2/3/5 behaviour tables, and the RO/EN
+language-coverage table — and any Romanian customer-facing wording it needs
+comes from Dobre, same gate as T0.6. Ask for this prompt once that gate is
+cleared.
+
+---
+
 ## T1 — End-to-end test harness
 
 ```

@@ -56,6 +56,15 @@ If you discover a fact here is wrong, correct the line, mark it `[CORRECTED
 - Python / FastAPI, async, single-process monolith. Entry point `main.py`.
 - `uvicorn` in dev, `gunicorn -k uvicorn.workers.UvicornWorker` in prod.
 - Railway, NIXPACKS, 1 replica. No worker, no queue, no broker.
+  **[CORRECTED 2026-08-17]** "Single-process" and "no worker" are wrong.
+  `Procfile` and `railway.json` both run
+  `gunicorn main:app -w 4 -k uvicorn.workers.UvicornWorker ...` — **4 gunicorn
+  worker processes**, sharing 1 Railway replica (one container, one
+  filesystem). "No queue, no broker" is still true — there is no message
+  queue or task broker of any kind, just 4 independent OS processes serving
+  the same app. Startup (DB init, client-folder sync, the hourly
+  session-cleanup task) runs once per worker, not once total — see the
+  Findings entry in BACKEND-STATE.md for what this breaks.
 - Startup does: DB init, client-folder sync, hourly session-cleanup task.
 - Layout: `app/config.py`, `app/database.py`, `app/auth.py`, `app/middleware.py`,
   `app/models/{client,appointment,usage,session}.py`,
@@ -95,6 +104,43 @@ off-topic turns. **This is design intent, not an accident. Preserve it.**
 A test that causes GPT to be called during a clean booking has found a
 regression.
 
+**[CORRECTED 2026-08-17]** The paragraph above is verified accurate, not
+aspirational — checked directly against `app/routers/chat.py`'s `chat()`
+handler, which implements all four named short-circuits (negation, day
+change, invalid email at `chat.py:1113-1114`, confirmation), phase
+transitions, and the fixed field order, calling helpers defined in
+`app/services/ai_service.py` (`extract_all_fields`, `find_matching_day`,
+`_is_negation`, `_is_abort`, `_is_simple_affirmation`). This is a real,
+substantial implementation (~1000+ lines in `chat.py`), not unbuilt design
+intent — do not describe it as such in future recon.
+
+Two specific, narrower pieces underneath it are genuinely incomplete,
+confirmed by 20 of the 26 pre-existing failures in
+`tests/test_collected_hint.py` (see BACKEND-STATE.md, Session 1 correction):
+- `ai_service.py::_build_booking_instruction()` really does just branch on
+  phase (idle vs. collecting/scheduling) and language, returning
+  near-static text — it has no per-field granularity (it doesn't instruct
+  GPT to ask only for the one still-missing field), doesn't list available
+  day/slot data, and doesn't include an anti-date-invention instruction.
+  12 failing tests (`TestOneFieldAtATime`, `TestBugFix2AvailableDaysInInstruction`)
+  target exactly this gap.
+- `session_service.py::get_booking_state()` really is minimal — it reads the
+  last `system_state` history entry and returns it (or the default) with no
+  defensive normalization: no invalid-JSON handling, no defaults-merging
+  for a partial state, no migration of an old day-dict format, no
+  reset-to-idle for an unknown phase. 7 failing tests
+  (`TestGetBookingState`) target exactly this gap.
+
+Neither gap means the state machine itself is unbuilt — the field-order
+transitions and all four short-circuits work today, evidenced by the
+passing suites (`test_bug_fixes.py`, most of `test_api.py`). The gaps affect
+prompt quality during a genuine off-topic GPT turn mid-booking, and
+robustness against a malformed/legacy stored state — not whether a clean
+booking calls GPT. That said, no test in the current suite yet asserts GPT
+call count end-to-end (that gap is `T1`/`T2`, not this correction) — the
+"clean booking must produce zero GPT calls" property is design intent
+confirmed by code inspection, not yet proven by a passing test.
+
 ### Known-dead paths
 
 - The `[PROGRAMARE:]` tag mechanism is dead code. GPT emitting it is logged as a
@@ -116,7 +162,7 @@ Both of the above are stale docs, not bugs. They get fixed in T9.
 | 5 | Calendar event creation can fail silently after retries; the DB appointment is kept with no calendar event and nobody is told | T6 |
 | 6 | No test drives `POST /api/chat/{client_id}` end to end | T1, T2 |
 | 7 | `data/*.txt` is not gitignored (`data/*.json` is) and those files contain conversation fragments | T9 |
-| 8 | Phone is a stored `Appointment` field that is never collected or validated — hardcoded `None` | decision pending, see BACKEND-DECISIONS.md |
+| 8 | Phone is a stored `Appointment` field that is never collected or validated — hardcoded `None` | **[CORRECTED 2026-08-17]** closed by D10 — column is dropped, not collected; confirmation message states the business phone instead; migration parked alongside T9 |
 
 ---
 

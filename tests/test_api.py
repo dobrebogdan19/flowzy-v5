@@ -174,14 +174,14 @@ class TestAppointmentEndpoints:
 
     @pytest.mark.api
     async def test_cancel_appointment_wrong_owner(self, client: AsyncClient, sample_appointment: Appointment):
-        """Test that canceling with wrong client_id returns 403"""
+        """Test that canceling with wrong client_id returns 404 (not 403 — avoids leaking that the appointment exists)"""
         response = await client.post(
             f"/api/appointments/{sample_appointment.appointment_id}/cancel"
             f"?client_id=wrong_client",
             headers={"X-Admin-Key": TEST_ADMIN_KEY},
         )
 
-        assert response.status_code == 403
+        assert response.status_code == 404
 
     @pytest.mark.api
     async def test_cancel_appointment_missing_client_id(self, client: AsyncClient, sample_appointment: Appointment):

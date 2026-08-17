@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta
 from typing import Optional, List, Tuple
 from sqlalchemy import select, delete
@@ -27,11 +28,33 @@ DEFAULT_BOOKING_STATE = {
 }
 
 
+_VALID_BOOKING_PHASES = {"idle", "collecting", "scheduling", "done"}
+
+
 def get_booking_state(history: list) -> dict:
     """Extract booking state from session history (last system_state entry)."""
     for msg in reversed(history):
         if msg.get("role") == "system_state":
-            return dict(msg.get("content", DEFAULT_BOOKING_STATE))
+            try:
+                state = json.loads(msg.get("content"))
+            except (TypeError, json.JSONDecodeError):
+                return dict(DEFAULT_BOOKING_STATE)
+            if not isinstance(state, dict) or state.get("phase") not in _VALID_BOOKING_PHASES:
+                return dict(DEFAULT_BOOKING_STATE)
+
+            merged = dict(DEFAULT_BOOKING_STATE)
+            merged.update(state)
+
+            # Migrate the old day-dict format (BOOKING_MEMORY_FIX.md v1) to the
+            # current flat date-string + separate day_name shape.
+            day = merged.get("day")
+            if isinstance(day, dict):
+                merged["day"] = day.get("date")
+                merged["day_name"] = (
+                    f"{day.get('day_name', '').upper()} {day.get('day')} {day.get('month', '')}".strip()
+                )
+
+            return merged
     return dict(DEFAULT_BOOKING_STATE)
 
 
@@ -77,7 +100,7 @@ class SessionService:
         messages.append({"role": "user", "content": user_msg})
         messages.append({"role": "assistant", "content": ai_msg})
         if booking_state is not None:
-            messages.append({"role": "system_state", "content": booking_state})
+            messages.append({"role": "system_state", "content": json.dumps(booking_state)})
         session.messages = messages[-MAX_MESSAGES_PER_SESSION:]
         flag_modified(session, "messages")
         session.updated_at = datetime.utcnow()

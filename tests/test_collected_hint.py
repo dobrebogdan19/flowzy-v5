@@ -479,11 +479,13 @@ class TestExtractAllFields:
         assert "service" not in found  # should not extract — already set
 
     @pytest.mark.unit
-    def test_does_not_overwrite_existing_email(self):
+    def test_overwrites_existing_email_as_correction(self):
+        # D8: email is a deliberate correction path, not a locked field — see
+        # BACKEND-DECISIONS.md D8 and extract_all_fields()'s own comment.
         state = dict(EMPTY_STATE)
         state["email"] = "existing@x.com"
         found = extract_all_fields("new@x.com", state, SERVICE_DURATIONS)
-        assert "email" not in found
+        assert found.get("email") == "new@x.com"
 
     @pytest.mark.unit
     def test_affirmation_does_not_extract_name(self):
@@ -622,6 +624,7 @@ class TestBugFix2AvailableDaysInInstruction:
         assert "30 martie" not in instr
 
     @pytest.mark.unit
+    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); _build_booking_instruction() has no day-slot listing yet.")
     def test_no_days_block_when_day_already_set(self):
         """When day is already known, available-days block is NOT shown."""
         ai = AIService()
@@ -640,6 +643,7 @@ class TestBugFix2AvailableDaysInInstruction:
         assert "09:00" in instr  # slots for luni 30 martie are shown
 
     @pytest.mark.unit
+    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); the anti-invention instruction does not exist yet.")
     def test_no_invent_instruction_present_ro(self):
         """RO: anti-invention instruction is always present in collecting phase."""
         ai = AIService()
@@ -656,6 +660,7 @@ class TestBugFix2AvailableDaysInInstruction:
         assert "NU inventa" in instr
 
     @pytest.mark.unit
+    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); the anti-invention instruction does not exist yet.")
     def test_no_invent_instruction_present_en(self):
         """EN: anti-invention instruction is always present in collecting phase."""
         ai = AIService()
@@ -672,6 +677,7 @@ class TestBugFix2AvailableDaysInInstruction:
         assert "Do NOT invent" in instr
 
     @pytest.mark.unit
+    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); slot listing for the selected day is not implemented yet.")
     def test_all_slots_listed_for_selected_day(self):
         """All available slots for the selected day appear in instruction."""
         ai = AIService()
@@ -704,6 +710,7 @@ class TestOneFieldAtATime:
         return base
 
     @pytest.mark.unit
+    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); _build_booking_instruction() has no per-field granularity yet.")
     def test_service_missing_asks_only_service_ro(self):
         """When service=None → ask ONLY service, nothing else."""
         ai = AIService()
@@ -719,6 +726,7 @@ class TestOneFieldAtATime:
         assert "PASUL URMĂTOR: Întreabă-l ce zi" not in instr
 
     @pytest.mark.unit
+    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); _build_booking_instruction() has no per-field granularity yet.")
     def test_name_missing_asks_only_name_ro(self):
         """When service set but name=None → ask ONLY name."""
         ai = AIService()
@@ -732,6 +740,7 @@ class TestOneFieldAtATime:
         assert "zi" not in step_line.lower() and "email" not in step_line.lower()
 
     @pytest.mark.unit
+    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); _build_booking_instruction() has no per-field granularity yet.")
     def test_email_missing_asks_only_email_ro(self):
         """When service+name set but email=None → ask ONLY email."""
         ai = AIService()
@@ -744,6 +753,7 @@ class TestOneFieldAtATime:
         assert "zi" not in step_line.lower()
 
     @pytest.mark.unit
+    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); _build_booking_instruction() has no per-field granularity yet.")
     def test_day_missing_asks_only_day_not_time_ro(self):
         """When service+name+email set but day=None → ask ONLY day, NO time, NO listing of days."""
         ai = AIService()
@@ -760,6 +770,7 @@ class TestOneFieldAtATime:
         assert "PASUL URMĂTOR: Spune EXACT: «La ce oră" not in instr
 
     @pytest.mark.unit
+    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); _build_booking_instruction() has no per-field granularity yet.")
     def test_time_missing_asks_only_time_shows_slots_ro(self):
         """When all fields set except time → ask ONLY time, show slots for that day."""
         ai = AIService()
@@ -780,6 +791,7 @@ class TestOneFieldAtATime:
         assert "Prezintă-i aceste zile disponibile" not in instr
 
     @pytest.mark.unit
+    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); the 'one field per message' rule text does not exist yet.")
     def test_one_field_per_message_instruction_present_ro(self):
         """'UN câmp per mesaj' rule is present in instruction."""
         ai = AIService()
@@ -790,6 +802,7 @@ class TestOneFieldAtATime:
         assert "UN câmp per mesaj" in instr or "câte UN câmp" in instr
 
     @pytest.mark.unit
+    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); _build_booking_instruction() has no per-field granularity yet.")
     def test_day_missing_asks_only_day_not_time_en(self):
         """EN: day=None → ask ONLY day, NOT time."""
         ai = AIService()
@@ -804,6 +817,7 @@ class TestOneFieldAtATime:
         assert "time" not in instr.lower() or "day" in instr.lower()  # not asking for time
 
     @pytest.mark.unit
+    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); _build_booking_instruction() has no per-field granularity yet.")
     def test_name_missing_asks_only_name_en(self):
         """EN: service set, name=None → ask ONLY name."""
         ai = AIService()

@@ -65,11 +65,11 @@ against it.
 | Field | Where | Retention today | Retention target |
 |-------|-------|-----------------|------------------|
 | `customer_name` | `Appointment` | indefinite | TBD — T7 |
-| `customer_email` | `Appointment`, `ChatSession` | indefinite | TBD — T7 |
+| `customer_email` | `Appointment`, `ChatSession` | `Appointment` copy: indefinite. `ChatSession` copy (today): 1 hour TTL, hourly cleanup | `Appointment` copy: TBD — T7. `ChatSession` copy: 30 days from creation — decided, D13; enforcement in T7 |
 | `customer_phone` | `Appointment` | column exists, never populated | see D4 |
 | service, date, time | `Appointment` | indefinite | TBD — T7 |
 | `session_id`, `calendar_event_id` | `Appointment` | indefinite | TBD — T7 |
-| Full conversation JSON | `ChatSession` | 1 hour TTL, hourly cleanup | confirm in T7 |
+| Full conversation JSON | `ChatSession` | 1 hour TTL, hourly cleanup (today) | 30 days from creation — decided, D13; enforcement in T7 |
 | Raw message text | `logs/*.log` and stdout, INFO level | **no rotation, no retention** | TBD — T7 |
 | IP address | rate-limit middleware | transient, not persisted | — |
 
@@ -134,7 +134,9 @@ Two consequences:
 - [x] Calendar: client-owned account, always? **Decided (D12): yes, always
       — we never host bookings in a calendar we own.**
 - [ ] Phone: collect or drop? (D4)
-- [ ] Final retention numbers from T7
+- [x] Conversation (`ChatSession`) retention: **Decided (D13): 30 days from
+      creation.** Enforcement lands in T7.
+- [ ] Appointment retention: still TBD, pending T7.
 
 ---
 

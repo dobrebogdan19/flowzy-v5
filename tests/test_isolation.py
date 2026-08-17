@@ -216,7 +216,7 @@ class TestAppointmentMutationIsolation:
     """POST cancel/complete must enforce cross-tenant ownership."""
 
     @pytest.mark.isolation
-    async def test_cancel_cross_tenant_returns_403(
+    async def test_cancel_cross_tenant_returns_404(
         self,
         client: AsyncClient,
         tenant_a: Client,
@@ -228,11 +228,13 @@ class TestAppointmentMutationIsolation:
             f"?client_id={tenant_a.client_id}",
             headers={"X-Admin-Key": "test-admin-key-123"},
         )
-        # 403 — the appointment exists but belongs to a different tenant
-        assert resp.status_code == 403
+        # 404, not 403 — the route deliberately doesn't confirm the
+        # appointment exists to a caller who doesn't own it (see D15 in
+        # BACKEND-DECISIONS.md and app/routers/appointments.py:120-121)
+        assert resp.status_code == 404
 
     @pytest.mark.isolation
-    async def test_complete_cross_tenant_returns_403(
+    async def test_complete_cross_tenant_returns_404(
         self,
         client: AsyncClient,
         tenant_a: Client,
@@ -244,7 +246,7 @@ class TestAppointmentMutationIsolation:
             f"?client_id={tenant_a.client_id}",
             headers={"X-Admin-Key": "test-admin-key-123"},
         )
-        assert resp.status_code == 403
+        assert resp.status_code == 404
 
     @pytest.mark.isolation
     async def test_cancel_without_client_id_rejected(
@@ -655,8 +657,17 @@ class TestUsageIsolation:
         usage_a.messages_count = 42
         await db_session.commit()
 
-        resp_a = await client.get(f"/api/usage/{tenant_a.client_id}")
-        resp_b = await client.get(f"/api/usage/{tenant_b.client_id}")
+        # D16: GET /api/usage/{client_id} requires X-Admin-Key (verify_admin_key
+        # dependency in app/routers/clients.py) — this test predates that
+        # requirement and never sent it.
+        resp_a = await client.get(
+            f"/api/usage/{tenant_a.client_id}",
+            headers={"X-Admin-Key": TEST_ADMIN_KEY},
+        )
+        resp_b = await client.get(
+            f"/api/usage/{tenant_b.client_id}",
+            headers={"X-Admin-Key": TEST_ADMIN_KEY},
+        )
 
         assert resp_a.status_code == 200
         assert resp_b.status_code == 200
