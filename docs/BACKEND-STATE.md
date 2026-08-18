@@ -12,10 +12,20 @@ Append. Do not rewrite history. Do not delete entries.
 **Active task:** T0.7 — Three observed conversation defects (blocked on
 Dobre's Romanian wording table for the specific T0.7 lines: repeated
 greeting, silent email-change confirmation, business-phone-in-confirmation).
-T0.6, T0.6b and T0.6c are done as of this session. T0.6d (deciding which of
-the divergent wordings T0.6c catalogued wins, and rewiring them) is not
-started — it needs its own approval-gate wording table, same as T0.6/T0.7.
-**Last session:** Session 9 — 2026-08-18 — T0.6c (Phase 1: full inventory
+T0.6, T0.6b and T0.6c are done as of Session 9 **in this repository** —
+Session 10 (T0.6-INV) found the live `dentplus` widget does not run this
+repository's code at any commit (local `main` is 6 commits ahead of
+`origin/main`, unpushed, and the live transcript doesn't match either
+version). **Before any further wording/T0.7 work is worth doing, the
+deployment gap needs resolving — otherwise it will land in this same
+unverified state.** See Session 10's log entry and Findings for the full
+account. T0.6d (deciding which of the divergent wordings T0.6c catalogued
+wins, and rewiring them) is not started — it needs its own approval-gate
+wording table, same as T0.6/T0.7.
+**Last session:** Session 10 — 2026-08-18 — T0.6-INV (read-only transcript
+provenance trace; found the production/repo deploy gap — see its own log
+entry and Findings for the full account).
+**Previous session:** Session 9 — 2026-08-18 — T0.6c (Phase 1: full inventory
 of every customer-facing string in the repo, read-only; Phase 2, same
 session: created `app/messages.py` and rewired the 28 single-site strings
 into it). See the Session 9 log entry below for the full breakdown,
@@ -1149,3 +1159,269 @@ Open questions:
 - T1.5 (chat.py rewrite) is now on the roadmap but explicitly gated
   behind T1, which is itself gated behind T0.8. Sequencing unchanged by
   this session.
+
+### Session 10 — 2026-08-18 — T0.6-INV (transcript provenance trace, read-only)
+
+Did: traced every bot line in the live `dentplus` transcript to a source
+(file:line, or instrumentation where reading alone was insufficient — see
+the Findings entry immediately below for the full account and exact
+citations). Discovered, via `git log`/`git diff --stat`/`git cat-file`
+against `origin/main`, that local `main` has never been pushed and
+`origin/main` contains a structurally different, pre-state-machine
+implementation. Built and ran an instrumented replay
+(`scratchpad/replay_transcript.py`, outside the repo) of the transcript's
+14 user turns against current local code, using `DEBUG=true`'s
+pre-existing `_diag()` hooks (no code edited) plus one runtime-only
+monkeypatch of `AIService.chat`, against a scratch copy of `data/flowzy.db`
+(real dev DB untouched). Confirmed empirically that `generate_booking_message()`
+is live and reachable in current local code, and equally empirically that
+current local code does not reproduce two structurally significant parts
+of the transcript (SERVICE wording, TIME slot-list formatting) — narrowing
+the likely deployed state to somewhere between Session 7 (T0.6, when
+`generate_booking_message()`/SC4 first existed with informal placeholder
+wording) and Session 8 (T0.6b, which reworded it). Answered Q3 (field-order
+bug, `chat.py:219-232`) and Q4 (email regex/reachability/D8) by direct
+reading, corroborated by the same replay. Corrected BACKEND.md §3's
+Known-defects row 8 (business phone claim) and annotated Session 9's Phase
+1 inventory as correct-for-this-repo-but-not-for-production, per this
+task's explicit instruction not to edit prior findings silently.
+
+Did not: propose or make any fix, wording change, short-circuit change, or
+test change (explicitly out of scope). Did not determine the exact
+deployed commit/build — that requires Railway's dashboard, not accessible
+from this repository. Did not modify any tracked file other than this
+documentation and (with authorization from BACKEND.md's own rules) the
+one `[CORRECTED]` line in BACKEND.md §3.
+
+Broke and fixed: nothing — read-only investigation; `git status` clean
+throughout and at close (pasted below the Findings entry).
+
+Open questions:
+- Which exact commit/build Railway is currently serving for `dentplus` —
+  needs the Railway dashboard, not derivable from this repo.
+- Whether the deploy gap found here also explains other clients'
+  live-vs-reported divergence, or is specific to when `dentplus` was last
+  (re)deployed.
+- Whether Dobre deploys via GitHub-integration or `railway up` CLI — the
+  two would need different fixes (push to `origin/main` vs. redeploy from
+  local) and this investigation could not distinguish them from the repo
+  alone.
+
+- 2026-08-18, T0.6-INV (Session 10): **headline finding — the live widget
+  is not running the code in this repository, at any commit.** Read-only
+  git investigation: local `main` (HEAD `2c3af6c`, this work stream's own
+  T0–T0.6c work) is **6 commits ahead of `origin/main`** (`git rev-list
+  --left-right --count origin/main...main` → `0  6`); the only configured
+  remote is `origin` = `https://github.com/dobrebogdan19/flowzy-v5.git`.
+  `origin/main` (HEAD `097f27e5`, dated 2026-02-08, "add dobre_starter
+  client") has a **135-line `chat.py`** with no `booking_state`, no
+  phases, no short-circuits — appointment creation there is entirely
+  GPT-driven via a `[PROGRAMARE:]` tag regex (`parse_appointment()`,
+  verified by reading `git cat-file -p origin/main:app/routers/chat.py`
+  in full) — and `app/messages.py` **does not exist there at all**
+  (`git cat-file -e origin/main:app/messages.py` fails). `git diff --stat
+  origin/main main -- app/routers/chat.py app/services/ai_service.py
+  app/messages.py` → +2714/−198 across those three files alone. None of
+  this work stream's sessions have ever pushed to GitHub, and no session
+  report in this file has ever included a push/deploy step — every
+  "done" status here (T0 through T0.6c) was measured against local
+  `pytest` runs and, once, a manual local-widget smoke test (Session 5),
+  never against what Railway actually serves.
+
+  That alone would suggest production is running `origin/main`'s
+  primitive GPT-only version — but the live transcript contradicts that
+  too. `dentplus` does not exist in the local DB; `demo_professional_ro`
+  is the local client whose config is the actual match (verified by
+  direct DB query): `bot_name="Ana"`, `business_name="DentPlus Clinic"`,
+  `widget_config.welcome_message` = "Bună! 😊 Sunt Ana, asistentul
+  virtual DentPlus. Cu ce te pot ajuta?" (byte-identical to the
+  transcript's first line) and `widget_config.greeting_template` =
+  "Bună! 😊 Sunt {bot_name} de la {business_name}. Cu ce te pot ajuta
+  azi?" (formats to a byte-identical match of the transcript's second
+  line) and `widget_config.confirmation_message` = "✅ Gata, {name}! Te
+  așteptăm pentru {service} pe {date} la ora {time}. Vei primi un email
+  cu detaliile!" (byte-identical to the transcript's final line).
+  `greeting_template`-based greetings and per-client `confirmation_message`
+  templating exist **only** in the current local code
+  (`ai_service.py:1107,1141-1142`; `chat.py:736-750`) — `origin/main`'s
+  `build_system_prompt()` has no such mechanism, it's a hardcoded example
+  string. So the live app is not `origin/main` either.
+
+  Built an instrumented replay (`scratchpad/replay_transcript.py`, run
+  from the OS scratch temp dir, never inside this repo) to settle
+  whether it's the *current* local HEAD: ran against a **scratch copy**
+  of `data/flowzy.db` (real dev DB never touched — verified `git status`
+  clean, below), `DEBUG=true` (uses chat.py's own pre-existing `_diag()`
+  hooks — zero lines of the repo edited to get this signal),
+  `AIService.chat` monkeypatched at runtime only (never in source) to a
+  stub returning a `[[GPT WAS CALLED]]` marker so GPT-reached turns are
+  unambiguous, driving all 14 of the transcript's user turns against
+  `client_id=demo_professional_ro` over a real ASGI `httpx` client. Full
+  output: `scratchpad/replay_output2.txt` (2998 lines). Result:
+  **current local code does NOT reproduce the transcript either** —
+  concretely, turn 3 ("dobre bogdan") on current code returns
+  `generate_booking_message()`'s real, live, T0.6b-approved
+  `ASK_SERVICE` text — "Pentru ce serviciu doriți programare? Avem:
+  ..." — formal register, sourced from `app/messages.py`. The
+  transcript's actual bot line for the equivalent turn is "Ce serviciu
+  vrei să programezi? Avem: ..." — informal register, same service list.
+  Turn 8 ("miercuri", first time-ask) on current code returns
+  `_format_times()`'s truncated form ("...am liber la 09:00, 09:30,
+  10:00 și încă câteva ore...", `ai_service.py:867-900`); the transcript
+  shows a raw, untruncated 19-slot enumeration, twice. Both mismatches
+  are structurally significant (different code paths / different
+  helper-function usage), not just cosmetic.
+
+  **Reconciling all three data points:** `app/messages.py`'s own module
+  docstring and Session 7's own Findings entry (this file, "Session 7 —
+  ... T0.6", Findings) record, verbatim, that `generate_booking_message()`
+  used the literal string "Ce serviciu vrei să programezi?" **before**
+  T0.6b (Session 8) reworded it to the current formal text — and Session
+  8's own log records that the DAY-ask step used "the old inline
+  schedule-string builder" before that same session wired in
+  `_build_schedule_summary()`/`_format_times()`. The transcript's wording
+  and raw-slot-dump behavior match that **pre-T0.6b** state of this same
+  function, not any commit reachable in this repository (05e196d, the
+  first commit, already bundles "in-progress booking state machine
+  rewrite (uncommitted from prior sessions)" — meaning
+  `generate_booking_message()` and its pre-T0.6b wording predate this
+  entire work stream's first commit and were never captured standalone).
+  This is a reconstruction from string-matching evidence, not a
+  certainty — the exact intermediate state cannot be checked out, since
+  Sessions 1–9's work is squashed into `05e196d`/`ac8c4b6`/`0bb49c6`/
+  `5fae5fe`/`a9d0fd2`/`2c3af6c`, six commits with no finer-grained
+  history.
+
+  **Answering Q2 directly: yes, `generate_booking_message()` is real,
+  reachable, tested code in this repository today** — the replay proves
+  it empirically, not just by reading — but that fact has no bearing on
+  what `dentplus`'s customers see, because **this repository's code has
+  never been verified to reach production.** T0.6b's "6 steps delivered"
+  and this session's own Phase 1 "5 messages reachable and correct" were
+  both true statements about local code, checked with local tests,
+  against a target (production) that was never checked. That gap —  not
+  any single string — is the mechanism behind four consecutive sessions'
+  reported-delivery-vs-live-behaviour divergence. Cannot be resolved
+  further from this repository; needs Railway's dashboard (deployed
+  commit/build hash) directly, which is not accessible from here.
+
+  Findings from reading the current live-reachable code (independent of
+  the deploy-version question, all confirmed either by direct reading or
+  by the replay above — see the full Q1–Q5 report filed alongside this
+  entry for exact wording/citations per bot line):
+  - **FIELD ORDER bug, confirmed by reading and reproduced by replay**
+    (Turn 2 → "Cum te cheamă?"): the idle→collecting transition
+    (`chat.py:219-232`) computes `awaiting_field` from a chain that
+    checks `name → email → day → time` and **never checks `service`
+    first** — every other `awaiting_field` computation in the file (SC4
+    itself at `chat.py:1098-1104`, the post-GPT `FIX 1` block at
+    `chat.py:1282-1294`) does check service first. Since `booking_state`
+    is freshly reset to `DEFAULT_BOOKING_STATE` at this exact point
+    (`chat.py:220`), `name` is always empty, so `awaiting_field` is
+    unconditionally set to `"name"` on turn 1 of every booking,
+    regardless of whether a service was pre-filled. This is why the
+    transcript (and the replay) ask for the name before the service —
+    the fixed order (`service → name → email → day → time`, BACKEND.md
+    §3) holds everywhere else in the file; this one site is the sole
+    exception, and it fires on literally every booking's first turn.
+    Corrects Session 8's approval-gate claim that the current
+    implementation is service-first throughout — it is, except here.
+  - **Email regex has no real TLD validation**
+    (`_EMAIL_RE`, `chat.py:23`): `[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}`
+    accepts any 2+-letter string after the final dot — "cmm" satisfies
+    `[a-zA-Z]{2,}` exactly like "com" would. No TLD allow-list exists
+    anywhere in the codebase.
+  - **Field extraction is gated to `phase == "collecting"` only**
+    (`chat.py:256`, `extracted = {}` / `if phase == "collecting":`):
+    once phase flips to `"scheduling"` (`chat.py:542-545`),
+    `extract_all_fields()` — the only code that can overwrite
+    `booking_state["email"]` — is never called again for that booking.
+    Every scheduling-phase short-circuit (SC-CONFIRM `chat.py:705`, SC2
+    `chat.py:785`, SC3 `chat.py:951`, standalone negation-reset
+    `chat.py:660-700`) only inspects the message for negation, a day
+    match, or a time value — never for an email pattern — so a new email
+    typed at the confirmation screen is silently dropped, and SC2
+    (`chat.py:934-946`) re-renders the identical confirmation from
+    unchanged state. Saying "nu" doesn't reach it either: the negation
+    short-circuit (`chat.py:660-700`) resets only `time`/`phase`/
+    `awaiting_field`, never `email`. **D8's email-overwrite correction
+    mechanism is real but is structurally unreachable at the one moment
+    a customer would use it** (looking at the confirmation screen,
+    phase already `"scheduling"`).
+  - **`_is_offtopic_collecting()`** (`ai_service.py:747-780`) has no
+    carve-out for an on-topic clarifying question ("ai alte servicii?")
+    — it whitelists only affirmation/negation/abort/email/digit/
+    awaiting-name/day-words as "not off-topic," so a genuine service
+    question falls through to the generic redirect
+    (`chat.py:1137-1141`, itself hardcoded, formal register, in no
+    wording table). Reproduced identically by the replay (Turn 4).
+  - **`_format_times()` (`ai_service.py:867-900`) is real and is used by
+    `generate_booking_message()`** (`ai_service.py:682`, confirmed live
+    by the replay) — but at least 5 other hand-rolled sites build
+    `", ".join(slots)` directly and never call it: the standalone
+    scheduling-negation reset (`chat.py:686`), SC2-negation
+    (`chat.py:825`), SC3-negation (`chat.py:967`), the "collecting + time
+    + negation" re-ask (`chat.py:1060-1061`), the day-change
+    short-circuit (`chat.py:580-581`). None of these truncate or
+    range-collapse a long slot list.
+  - **`booking_state["day_name"]` is stored upper-cased for internal
+    matching** (documented at `ai_service.py:592-597`, "never render
+    that directly") — every hand-rolled short-circuit that reads
+    `day_name` straight into a customer-facing string (SC2/SC3
+    confirmation text `chat.py:920,999-1003`, the day-change
+    short-circuits `chat.py:579,674-678,812-816,848-852`) renders the
+    raw upper-cased form. Only `generate_booking_message()`'s calls to
+    `_day_phrase_from_state()` (T0.6b) produce clean casing.
+  - **No business phone in the confirmation message, contra BACKEND.md
+    §3's defect table.** Neither `AFTER_BOOKING_DEFAULT`
+    (`app/messages.py:78-81`) nor `demo_professional_ro`'s own configured
+    `widget_config.confirmation_message` (verified — this is what
+    actually renders, and it byte-matches the transcript's final line)
+    contains a `{phone}` placeholder or any phone text. D10
+    (`BACKEND-DECISIONS.md:127-148`) requires it. BACKEND.md §3's
+    Known-defects row 8 claims this is "closed by D10 ... confirmation
+    message states the business phone instead" — **that claim is
+    factually wrong**, corrected below with a `[CORRECTED]` tag per
+    BACKEND.md's own rule (§0: "If something in this file is factually
+    wrong... say so out loud and correct it here").
+  - **tu/dumneavoastră mixing is structural, not incidental.**
+    `app/messages.py`'s templates and every hardcoded chat.py
+    short-circuit literal are fixed strings with no tone parameter —
+    `generate_booking_message()`'s signature
+    (`ai_service.py:617-623`) has no `tone` argument at all. GPT-driven
+    replies do follow `client.widget_config.tone` via `tone_instr`
+    (`ai_service.py:1109-1138`), which for a "friendly"-tone client
+    (`demo_professional_ro`'s configured tone, matching the transcript's
+    entirely-informal register) explicitly forbids "dumneavoastră"/"vă"/
+    "doriți". Python-authored text (formal) and GPT-authored text
+    (tone-following, informal) are therefore guaranteed to clash inside
+    one conversation whenever both appear — which they do on every
+    booking. The SC4 redirect literal (`chat.py:1140`) is itself always
+    formal regardless of what it's concatenated with, compounding this.
+
+  **Corrections to the Phase 1 inventory (Session 9) and to BACKEND.md
+  §3, made explicitly per this task's instructions — not silent edits:**
+  - Session 9's Duplication table marked SERVICE/NAME/EMAIL/DAY/
+    DAY-TIME-AVAILABLE as "Yes — now via `app/messages.py`" for approved
+    wording. **This is correct for the current local repository** (the
+    replay proves it) **but is not what a live customer sees**, because
+    of the deploy gap documented above. Not a wording-table error on
+    Session 9's part — their scope was explicitly "does this repo's code
+    call the approved text," which it does. Filing the distinction here
+    since the live transcript makes it load-bearing for the first time.
+  - BACKEND.md §3's Known-defects table, row 8, is corrected below
+    (`[CORRECTED 2026-08-18]`) — the confirmation message does not, in
+    fact, state the business phone.
+
+  Instrumentation used: `DEBUG=true` (pre-existing, zero code changed)
+  plus one runtime-only monkeypatch of `AIService.chat` in a standalone
+  script outside the repo — never written to any tracked file. Verified
+  removed/never-present: `git status` → "nothing to commit, working tree
+  clean"; `git diff --stat` → empty. No repo file was read-then-modified
+  this session; the DB touched was a scratch copy
+  (`scratchpad/dentplus_repro.db`), never `data/flowzy.db`.
+
+  Did not: propose or make any fix, wording change, or test change (task
+  scope forbade it). Did not resolve which exact deployed
+  commit/build Railway is serving — needs Dobre to check the Railway
+  dashboard directly.

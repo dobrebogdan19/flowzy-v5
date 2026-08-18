@@ -162,7 +162,7 @@ Both of the above are stale docs, not bugs. They get fixed in T9.
 | 5 | Calendar event creation can fail silently after retries; the DB appointment is kept with no calendar event and nobody is told | T6 |
 | 6 | No test drives `POST /api/chat/{client_id}` end to end | T1, T2 |
 | 7 | `data/*.txt` is not gitignored (`data/*.json` is) and those files contain conversation fragments | T9 |
-| 8 | Phone is a stored `Appointment` field that is never collected or validated — hardcoded `None` | **[CORRECTED 2026-08-17]** closed by D10 — column is dropped, not collected; confirmation message states the business phone instead; migration parked alongside T9 |
+| 8 | Phone is a stored `Appointment` field that is never collected or validated — hardcoded `None` | **[CORRECTED 2026-08-17]** closed by D10 — column is dropped, not collected; confirmation message states the business phone instead; migration parked alongside T9. **[CORRECTED 2026-08-18]** The 2026-08-17 correction's second claim is wrong — verified by reading both `AFTER_BOOKING_DEFAULT` (`app/messages.py:78-81`) and a real client's configured `widget_config.confirmation_message` (`demo_professional_ro`, byte-matches a live transcript's final line): neither contains a `{phone}` placeholder or any phone text. D10 requires it; nothing in the code delivers it. See BACKEND-STATE.md Session 10 (T0.6-INV) Findings. |
 
 ---
 
