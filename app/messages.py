@@ -71,6 +71,10 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "ro": "Email invalid. Ce email ai?",
         "en": "Invalid email. What's your email?",
     },
+    "EMAIL_LOOKS_LIKE_TYPO": {
+        "ro": "Adresa nu pare validă. O puteți scrie din nou?",
+        "en": "That address does not look valid. Could you write it again?",
+    },
     "CANCELLED_MID_FLOW": {
         "ro": "Am înțeles! Dacă vrei o nouă programare, îmi poți spune oricând.",
         "en": "Alright! If you'd like to make a new appointment, just let me know.",
@@ -191,6 +195,31 @@ MESSAGES: Dict[str, Dict[str, str]] = {
     "EMAIL_CHANGED_MID_FLOW": {
         "ro": "Am notat noul email: {email}.",
         "en": "Noted, new email: {email}.",
+    },
+
+    # ── T0.10: turn classification — service disambiguation, name validation,
+    #    and the two direct-field mid-flow question answers (services, schedule).
+    #    Live via app/routers/chat.py's turn classifier. ──
+
+    "AMBIGUOUS_SERVICE": {
+        "ro": "Care serviciu doriți: {a} sau {b}?",
+        "en": "Which service would you like: {a} or {b}?",
+    },
+    "INVALID_NAME": {
+        "ro": "Nu am înțeles numele. Îmi puteți spune cum vă numiți?",
+        "en": "I did not catch that. Could you tell me your name?",
+    },
+    "SERVICES_LIST": {
+        "ro": "Serviciile noastre sunt: {services}.",
+        "en": "Our services are: {services}.",
+    },
+    "SCHEDULE_INFO": {
+        "ro": "Lucrăm {schedule_summary}.",
+        "en": "We are open {schedule_summary}.",
+    },
+    "SCHEDULE_INFO_NO_DATA": {
+        "ro": "Nu am orarul detaliat la îndemână, dar te pot ajuta să găsești un loc liber.",
+        "en": "I don't have the detailed hours on hand, but I can help you find an open slot.",
     },
 
     # ── Added for T0.6d, deliberately NOT wired to any call site yet.

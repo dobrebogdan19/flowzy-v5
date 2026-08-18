@@ -34,8 +34,10 @@ from app.services import (
 from app.services.session_service import SessionService, get_booking_state, DEFAULT_BOOKING_STATE
 from app.services.ai_service import (
     is_booking_intent, extract_all_fields, _is_abort, _is_simple_affirmation, _extract_time,
-    find_service_in_message, _nearest_slot, _is_negation,
+    find_service_in_message, find_service_candidates, _nearest_slot, _is_negation,
     generate_booking_message, _is_offtopic_collecting, find_matching_day,
+    looks_like_email_typo, is_question_signal, classify_question_topic,
+    contains_obscenity, _build_schedule_summary,
 )
 from app.messages import get_message
 
@@ -194,6 +196,11 @@ async def chat(
                         session_id=session_id, bot_name=client.bot_name
                     )
 
+                # T0.10: True when THIS message is the one that starts the booking —
+                # it already served its purpose (triggering the idle→collecting
+                # transition below); the turn classifier must not reclassify it.
+                _fresh_booking_start = False
+
                 # IDLE → detect booking intent
                 if phase == "idle":
                     _intent = is_booking_intent(msg, language)
@@ -225,11 +232,13 @@ async def chat(
                         if _svc_prefill:
                             booking_state["service"] = _svc_prefill
                         # Set awaiting_field immediately so _is_offtopic_collecting works correctly in SC4
-                        if not booking_state.get("name"):        booking_state["awaiting_field"] = "name"
+                        if not booking_state.get("service"):     booking_state["awaiting_field"] = "service"
+                        elif not booking_state.get("name"):      booking_state["awaiting_field"] = "name"
                         elif not booking_state.get("email"):     booking_state["awaiting_field"] = "email"
                         elif not booking_state.get("day"):       booking_state["awaiting_field"] = "day"
                         elif not booking_state.get("time"):      booking_state["awaiting_field"] = "time"
                         phase = "collecting"
+                        _fresh_booking_start = True
                         logger.info(f"[booking] Intent detected (explicit={_intent}, service={_svc_prefill!r}) → collecting")
                         # Fetch days for this first collecting turn; use service duration for cache coherence
                         if available_days is None:
@@ -303,6 +312,7 @@ async def chat(
                         if not extracted:
                             _diag(f"[EXTRACT] Nothing extracted — awaiting_field={booking_state.get('awaiting_field')!r} | service_durations_keys={list((client.service_durations or {}).keys())}")
                         _old_day_before_extract = booking_state.get("day")
+                        _old_email_before_extract = booking_state.get("email")
                         for key, value in extracted.items():
                             booking_state[key] = value
                         if booking_state.get("time"):
@@ -787,6 +797,18 @@ async def chat(
                 and not _is_simple_affirmation(request.message)
                 and not booking_state.get("_rejected_time")):
             logger.info(f"[SC2-ENTRY] msg={repr(request.message)} | is_negation={_is_negation(request.message)} | phase={booking_state.get('phase')} | rejected_time={booking_state.get('_rejected_time')}")
+            # Email correction at the confirmation screen (D3/D8) — extract_all_fields()
+            # is gated to phase=="collecting" (chat.py:257), so this is the only place
+            # a corrected email can be captured once phase reaches "scheduling". Checked
+            # before the negation/day/time sub-checks below so a corrected email isn't
+            # mis-parsed as one of those.
+            _sc2_email_match = _EMAIL_RE.search(request.message)
+            _sc2_email_ack = ""
+            if _sc2_email_match and _sc2_email_match.group(0) != booking_state.get("email"):
+                booking_state["email"] = _sc2_email_match.group(0)
+                _sc2_email_ack = get_message(
+                    "EMAIL_CHANGED_MID_FLOW", language if language == "en" else "ro"
+                ).format(email=booking_state["email"]) + " "
             # Dacă user neagă explicit → resetează time și re-întreabă ora (PRIMUL check)
             if booking_state.get("phase") == "scheduling" and _is_negation(request.message):
                 booking_state["time"] = None
@@ -931,6 +953,7 @@ async def chat(
                     f"Perfect! Să confirm: {_svc} pe {_dn} la {_tv} pentru {_nm} ({_em}). "
                     f"Este totul corect?"
                 )
+            _confirm_ask = _sc2_email_ack + _confirm_ask
             if not _sc2_skip:
                 _clean_state = {k: v for k, v in booking_state.items() if not k.startswith("_")}
                 await session_svc.save_messages(
@@ -1074,78 +1097,215 @@ async def chat(
             return ChatResponse(success=True, message=_neg_re_msg, session_id=session_id, bot_name=client.bot_name)
 
         # ── Invalid email short-circuit ──
-        # Fires when user sends something with "@" that doesn't match a valid email pattern.
-        # Prevents GPT from mixing schedule info with the email request.
+        # Fires when user sends something with "@" that doesn't match a valid email pattern
+        # at all, or matches but the domain looks like a one-character typo of a common
+        # provider (e.g. "gmail.cmm") — caught before it's ever saved to booking_state.
         if (booking_state.get("phase") == "collecting"
                 and booking_state.get("awaiting_field") == "email"
-                and "@" in msg
-                and not _EMAIL_RE.search(msg)):
-            _inv_email_msg = get_message("INVALID_EMAIL", language if language == "en" else "ro")
-            _inv_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
-            await session_svc.save_messages(session_id, request.message, _inv_email_msg, booking_state=_inv_clean)
-            await usage_svc.increment_messages(client_id)
-            await client_svc.update_last_activity(client_id)
-            return ChatResponse(success=True, message=_inv_email_msg, session_id=session_id, bot_name=client.bot_name)
+                and "@" in msg):
+            _email_match = _EMAIL_RE.search(msg)
+            _email_is_typo = bool(_email_match) and looks_like_email_typo(_email_match.group(0))
+            if not _email_match or _email_is_typo:
+                if _email_is_typo:
+                    # Extraction already saved this turn's typo'd address — revert
+                    # to the pre-turn value so it's never persisted.
+                    booking_state["email"] = _old_email_before_extract
+                    _inv_email_msg = get_message("EMAIL_LOOKS_LIKE_TYPO", language if language == "en" else "ro")
+                else:
+                    _inv_email_msg = get_message("INVALID_EMAIL", language if language == "en" else "ro")
+                _inv_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+                await session_svc.save_messages(session_id, request.message, _inv_email_msg, booking_state=_inv_clean)
+                await usage_svc.increment_messages(client_id)
+                await client_svc.update_last_activity(client_id)
+                return ChatResponse(success=True, message=_inv_email_msg, session_id=session_id, bot_name=client.bot_name)
 
-        # ── SC4: Python response for non-off-topic turns in collecting/scheduling ──
-        # If the message is booking-related (extracted something, or contains structural
-        # booking signals), Python generates the response directly — zero GPT call.
-        # Off-topic messages (e.g. price questions) fall through to GPT below.
+        # ── T0.10: turn classification — what kind of turn is this, before Python-vs-GPT ──
+        # Order: INVALID_NAME → (re-derive awaiting_field) → FRESH_INTENT → AMBIGUOUS_SERVICE
+        # → question-signal split (services/schedule are direct Python lookups; "other"
+        # questions — price first among them — escalate to GPT). Any field extracted this
+        # turn was already committed to booking_state above (extract_all_fields, ~line 299),
+        # so a GPT failure below never loses it — only the quality of the answer degrades.
         if is_professional and booking_state.get("phase") in ("collecting", "scheduling"):
-            _offtopic = _is_offtopic_collecting(msg, booking_state) and not extracted
-            if not _offtopic:
-                # Ensure awaiting_field is correct before saving
-                if booking_state.get("phase") == "collecting":
-                    if not booking_state.get("service"):    booking_state["awaiting_field"] = "service"
-                    elif not booking_state.get("name"):     booking_state["awaiting_field"] = "name"
-                    elif not booking_state.get("email"):    booking_state["awaiting_field"] = "email"
-                    elif not booking_state.get("day"):      booking_state["awaiting_field"] = "day"
-                    elif not booking_state.get("time"):     booking_state["awaiting_field"] = "time"
-                    else:                                   booking_state["awaiting_field"] = None
-                _py_msg = generate_booking_message(
-                    booking_state,
-                    language,
+            _cls_lang = "en" if language == "en" else "ro"
+
+            def _cls_field_prompt() -> str:
+                return generate_booking_message(
+                    booking_state, language,
                     available_days=available_days,
                     service_list=list(client.service_durations.keys()) if client.service_durations else None,
                     schedule=client.schedule,
                 )
-                _diag(f"[SC4-PY] phase={booking_state.get('phase')!r} offtopic=False → Python msg, NO GPT: {_py_msg[:80]!r}")
+
+            _has_question = is_question_signal(msg, language)
+
+            # A message that reads as a question and also yielded a service this
+            # turn can drag in a garbage "name" via extract_all_fields' composite
+            # mode (it strips the service/question text and treats whatever text
+            # is left over as a name candidate — fine for "Ion Popescu, vreau
+            # detartraj", not fine for "cât costă detartrajul? vreau detartraj").
+            # Only revert when service was extracted THIS turn alongside it — a
+            # genuine name-plus-service turn with no question is untouched.
+            if _has_question and "service" in extracted and "name" in extracted:
+                _diag(f"[CLASSIFY] reverted spurious composite name extraction: {extracted['name']!r}")
+                booking_state["name"] = None
+
+            # INVALID_NAME — a name was just extracted this turn but matches the small
+            # obscenity blocklist. Reject up to twice, then accept whatever is supplied —
+            # never trap a customer with a real but unusual name in a rejection loop.
+            # Runs before the awaiting_field re-derive below so a rejected name doesn't
+            # leave awaiting_field pointing past "name".
+            _new_name = extracted.get("name") if booking_state.get("phase") == "collecting" else None
+            if _new_name and contains_obscenity(_new_name):
+                _reject_count = booking_state.get("name_reject_count", 0) + 1
+                if _reject_count <= 2:
+                    booking_state["name"] = None
+                    booking_state["name_reject_count"] = _reject_count
+                    booking_state["awaiting_field"] = "name"
+                    _inv_name_msg = get_message("INVALID_NAME", _cls_lang)
+                    _inv_name_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+                    await session_svc.save_messages(session_id, request.message, _inv_name_msg, booking_state=_inv_name_clean)
+                    await usage_svc.increment_messages(client_id)
+                    await client_svc.update_last_activity(client_id)
+                    _diag(f"[CLASSIFY] INVALID_NAME reject_count={_reject_count} → Python msg, NO GPT")
+                    return ChatResponse(success=True, message=_inv_name_msg, session_id=session_id, bot_name=client.bot_name)
+                _diag(f"[CLASSIFY] INVALID_NAME reject_count={_reject_count} → accepting after 2 rejections")
+
+            # Ensure awaiting_field is correct before classifying/rendering/saving
+            if booking_state.get("phase") == "collecting":
+                if not booking_state.get("service"):    booking_state["awaiting_field"] = "service"
+                elif not booking_state.get("name"):     booking_state["awaiting_field"] = "name"
+                elif not booking_state.get("email"):    booking_state["awaiting_field"] = "email"
+                elif not booking_state.get("day"):      booking_state["awaiting_field"] = "day"
+                elif not booking_state.get("time"):     booking_state["awaiting_field"] = "time"
+                else:                                   booking_state["awaiting_field"] = None
+
+            if _fresh_booking_start:
+                # This message already triggered the booking (idle→collecting, above) —
+                # render the next missing field directly, don't reclassify its own content.
+                _py_msg = _cls_field_prompt()
+                _diag(f"[CLASSIFY] FRESH_INTENT → Python msg, NO GPT: {_py_msg[:80]!r}")
                 if _py_msg:
                     _sc4_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
                     await session_svc.save_messages(session_id, request.message, _py_msg, booking_state=_sc4_clean)
                     await usage_svc.increment_messages(client_id)
                     await client_svc.update_last_activity(client_id)
-                    return ChatResponse(
-                        success=True, message=_py_msg,
-                        session_id=session_id, bot_name=client.bot_name,
-                    )
-            else:
-                # Off-topic mid-flow — redirect politely, re-ask current field, NO GPT
-                if booking_state.get("phase") == "collecting":
-                    if not booking_state.get("service"):    booking_state["awaiting_field"] = "service"
-                    elif not booking_state.get("name"):     booking_state["awaiting_field"] = "name"
-                    elif not booking_state.get("email"):    booking_state["awaiting_field"] = "email"
-                    elif not booking_state.get("day"):      booking_state["awaiting_field"] = "day"
-                    elif not booking_state.get("time"):     booking_state["awaiting_field"] = "time"
-                _field_q = generate_booking_message(
-                    booking_state,
-                    language,
-                    available_days=available_days,
-                    service_list=list(client.service_durations.keys()) if client.service_durations else None,
-                    schedule=client.schedule,
-                )
-                _redirect = (
-                    "Please let's finish your booking first, then I'll be happy to help with anything else."
-                    if language == "en" else
-                    "Vă rog să finalizăm programarea mai întâi, după care vă stau la dispoziție pentru orice întrebare."
-                )
-                _offtopic_msg = f"{_redirect} {_field_q}" if _field_q else _redirect
-                _diag(f"[SC4-PY] phase={booking_state.get('phase')!r} offtopic=True → Python redirect, NO GPT: {_offtopic_msg[:80]!r}")
-                _ot_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
-                await session_svc.save_messages(session_id, request.message, _offtopic_msg, booking_state=_ot_clean)
+                    return ChatResponse(success=True, message=_py_msg, session_id=session_id, bot_name=client.bot_name)
+
+            # AMBIGUOUS_SERVICE — pending field is service, nothing extracted this turn,
+            # but a partial match hits ≥2 candidates. Python asks which, zero GPT.
+            _svc_candidates: list = []
+            if (booking_state.get("phase") == "collecting"
+                    and not booking_state.get("service")
+                    and "service" not in extracted
+                    and not _is_simple_affirmation(msg)):
+                _svc_candidates = find_service_candidates(msg, client.service_durations, client.knowledge_base or "")
+            if len(_svc_candidates) >= 2:
+                _amb_head = ", ".join(_svc_candidates[:-1])
+                _amb_msg = get_message("AMBIGUOUS_SERVICE", _cls_lang).format(a=_amb_head, b=_svc_candidates[-1])
+                _amb_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+                await session_svc.save_messages(session_id, request.message, _amb_msg, booking_state=_amb_clean)
                 await usage_svc.increment_messages(client_id)
                 await client_svc.update_last_activity(client_id)
-                return ChatResponse(success=True, message=_offtopic_msg, session_id=session_id, bot_name=client.bot_name)
+                _diag(f"[CLASSIFY] AMBIGUOUS_SERVICE candidates={_svc_candidates} → Python msg, NO GPT")
+                return ChatResponse(success=True, message=_amb_msg, session_id=session_id, bot_name=client.bot_name)
+
+            if not _has_question:
+                _offtopic = _is_offtopic_collecting(msg, booking_state) and not extracted
+                if not _offtopic:
+                    # PLAIN_ANSWER — Python renders the next-field prompt directly, zero GPT.
+                    _py_msg = _cls_field_prompt()
+                    _diag(f"[CLASSIFY] PLAIN_ANSWER → Python msg, NO GPT: {_py_msg[:80]!r}")
+                    if _py_msg:
+                        _sc4_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+                        await session_svc.save_messages(session_id, request.message, _py_msg, booking_state=_sc4_clean)
+                        await usage_svc.increment_messages(client_id)
+                        await client_svc.update_last_activity(client_id)
+                        return ChatResponse(
+                            success=True, message=_py_msg,
+                            session_id=session_id, bot_name=client.bot_name,
+                        )
+                else:
+                    # NONE_OF_THESE — no structural signal at all. Canned Python redirect,
+                    # zero GPT (approved: escalation is for answer/question uncertainty, not
+                    # for no-signal content — that's the abuse surface).
+                    _field_q = _cls_field_prompt()
+                    _redirect = (
+                        "Please let's finish your booking first, then I'll be happy to help with anything else."
+                        if language == "en" else
+                        "Vă rog să finalizăm programarea mai întâi, după care vă stau la dispoziție pentru orice întrebare."
+                    )
+                    _offtopic_msg = f"{_redirect} {_field_q}" if _field_q else _redirect
+                    _diag(f"[CLASSIFY] NONE_OF_THESE → Python redirect, NO GPT: {_offtopic_msg[:80]!r}")
+                    _ot_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+                    await session_svc.save_messages(session_id, request.message, _offtopic_msg, booking_state=_ot_clean)
+                    await usage_svc.increment_messages(client_id)
+                    await client_svc.update_last_activity(client_id)
+                    return ChatResponse(success=True, message=_offtopic_msg, session_id=session_id, bot_name=client.bot_name)
+            else:
+                _topic = classify_question_topic(msg)
+
+                if _topic == "services":
+                    # QUESTION(services) — direct field lookup, same data ASK_SERVICE
+                    # already renders. Zero GPT.
+                    _svc_str = ", ".join(client.service_durations.keys()) if client.service_durations else ""
+                    _answer = get_message("SERVICES_LIST", _cls_lang).format(services=_svc_str)
+                    _field_q = _cls_field_prompt()
+                    _q_reply = f"{_answer} {_field_q}" if _field_q else _answer
+                    _svcq_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+                    await session_svc.save_messages(session_id, request.message, _q_reply, booking_state=_svcq_clean)
+                    await usage_svc.increment_messages(client_id)
+                    await client_svc.update_last_activity(client_id)
+                    _diag(f"[CLASSIFY] QUESTION(services) → Python msg, NO GPT: {_q_reply[:80]!r}")
+                    return ChatResponse(success=True, message=_q_reply, session_id=session_id, bot_name=client.bot_name)
+
+                elif _topic == "schedule":
+                    # QUESTION(schedule) — direct field lookup via client.schedule, same
+                    # helper ASK_DAY_WITH_SCHEDULE already uses. Zero GPT.
+                    _summary = _build_schedule_summary(client.schedule, language == "en")
+                    _answer = (
+                        get_message("SCHEDULE_INFO", _cls_lang).format(schedule_summary=_summary)
+                        if _summary else get_message("SCHEDULE_INFO_NO_DATA", _cls_lang)
+                    )
+                    _field_q = _cls_field_prompt()
+                    _q_reply = f"{_answer} {_field_q}" if _field_q else _answer
+                    _schq_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+                    await session_svc.save_messages(session_id, request.message, _q_reply, booking_state=_schq_clean)
+                    await usage_svc.increment_messages(client_id)
+                    await client_svc.update_last_activity(client_id)
+                    _diag(f"[CLASSIFY] QUESTION(schedule) → Python msg, NO GPT: {_q_reply[:80]!r}")
+                    return ChatResponse(success=True, message=_q_reply, session_id=session_id, bot_name=client.bot_name)
+
+                else:
+                    # QUESTION / QUESTION_AND_ANSWER, topic "other" (price first among
+                    # them) — no direct Python field behind it. Escalate to GPT. The
+                    # answering_question=True prompt tells GPT to answer only, never
+                    # invent, and not ask for the next field — Python appends that below
+                    # regardless of whether the GPT call below succeeds or fails.
+                    _q_system_prompt = ai_service.build_system_prompt(
+                        client, booking_state, available_days, answering_question=True,
+                    )
+                    _q_messages = [{"role": "system", "content": _q_system_prompt}]
+                    for m in chat_history[-20:]:
+                        _q_messages.append(m)
+                    _q_messages.append({"role": "user", "content": request.message})
+                    try:
+                        _q_answer, _ = await ai_service.chat(
+                            messages=_q_messages,
+                            max_tokens=client.token_limit,
+                            client_id=client_id,
+                            language=language,
+                        )
+                    except Exception as e:
+                        logger.error(f"[{client_id}] GPT escalation failed (turn classification QUESTION): {e}")
+                        _q_answer = get_message("OPENAI_GENERIC_ERROR", _cls_lang)
+                    _field_q = _cls_field_prompt()
+                    _q_reply = f"{_q_answer} {_field_q}" if _field_q else _q_answer
+                    _qgpt_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+                    await session_svc.save_messages(session_id, request.message, _q_reply, booking_state=_qgpt_clean)
+                    await usage_svc.increment_messages(client_id)
+                    await client_svc.update_last_activity(client_id)
+                    _diag(f"[CLASSIFY] QUESTION(other) → GPT called, reply: {_q_reply[:80]!r}")
+                    return ChatResponse(success=True, message=_q_reply, session_id=session_id, bot_name=client.bot_name)
 
         # Build messages for OpenAI (system_state entries already filtered out)
         messages = [{"role": "system", "content": system_prompt}]

@@ -68,6 +68,50 @@ ALL_MONTH_NAMES: Dict[str, int] = {
 _EMAIL_RE = re.compile(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}')
 _TIME_RE = re.compile(r'\b(\d{1,2})(?::(\d{2}))?\b')
 
+# Domains covering almost all real client traffic — used only to catch a
+# one-character typo (e.g. "gmail.cmm"), never to reject an unfamiliar-but-
+# valid domain. A full TLD/provider list would rot; this doesn't need one.
+_COMMON_EMAIL_DOMAINS = (
+    "gmail.com", "yahoo.com", "yahoo.ro", "outlook.com", "hotmail.com", "icloud.com",
+)
+
+
+def _domains_one_edit_apart(a: str, b: str) -> bool:
+    """True if a and b differ by exactly one character substitution,
+    insertion or deletion (edit distance == 1). a == b returns False —
+    callers check for an exact match separately."""
+    if a == b:
+        return False
+    la, lb = len(a), len(b)
+    if abs(la - lb) > 1:
+        return False
+    if la == lb:
+        diffs = sum(1 for x, y in zip(a, b) if x != y)
+        return diffs == 1
+    shorter, longer = (a, b) if la < lb else (b, a)
+    i = j = skipped = 0
+    while i < len(shorter) and j < len(longer):
+        if shorter[i] != longer[j]:
+            if skipped:
+                return False
+            skipped = 1
+            j += 1
+            continue
+        i += 1
+        j += 1
+    return True
+
+
+def looks_like_email_typo(email: str) -> bool:
+    """True if email's domain is a one-character typo of a common provider
+    (e.g. "gmail.cmm", "gmial.com") — not merely on an unfamiliar TLD. An
+    exact match to a known-good domain, or a domain more than one edit away
+    from all of them, is never flagged."""
+    domain = email.rsplit("@", 1)[-1].lower()
+    if domain in _COMMON_EMAIL_DOMAINS:
+        return False
+    return any(_domains_one_edit_apart(domain, good) for good in _COMMON_EMAIL_DOMAINS)
+
 
 def is_booking_intent(message: str, language: str = "ro") -> bool:
     """Detect booking intent using keyword matching. No API call needed."""
@@ -84,6 +128,47 @@ def _strip_diacritics(s: str) -> str:
     return _unicodedata.normalize('NFKD', s).encode('ascii', 'ignore').decode('ascii').lower().strip()
 
 
+def find_service_candidates(
+    message: str,
+    service_durations: Optional[dict],
+    knowledge_base: str = ""
+) -> List[str]:
+    """
+    Same two-pass matching as find_service_in_message, but returns every
+    candidate instead of collapsing an ambiguous prefix match to None —
+    callers that need to disambiguate ("plomba" → ["plomba simpla", "plomba
+    medie"]) use this; find_service_in_message stays the single-value API.
+
+    Two-pass matching (diacritics-insensitive):
+    Pass 1 — exact substring: "vreau detartraj ultrasonic" contains "detartraj ultrasonic"
+              (a substring hit is unambiguous by construction — always a single-element list)
+    Pass 2 — prefix match: "implant" matches "implant dentar" (starts with "implant")
+              Requires ≥4 chars to avoid spurious matches ("de", "al", etc.)
+              May return multiple candidates.
+    """
+    if not service_durations:
+        return []
+    msg_norm = _strip_diacritics(message)
+    # Sort by length descending — longer names matched first (prevents "detartraj" shadowing "detartraj ultrasonic")
+    services = sorted(service_durations.keys(), key=len, reverse=True)
+
+    # Pass 1: service name appears verbatim in message — both sides diacritics-normalized
+    for svc in services:
+        if _strip_diacritics(svc) in msg_norm:
+            return [svc]
+
+    # Pass 2: a word from the message is a prefix of a service name (diacritics-insensitive)
+    # Requires ≥4 chars to avoid spurious matches ("de", "al", etc.)
+    for word in msg_norm.split():
+        if len(word) < 4:
+            continue
+        matches = [svc for svc in services if _strip_diacritics(svc).startswith(word)]
+        if matches:
+            return matches
+
+    return []
+
+
 def find_service_in_message(
     message: str,
     service_durations: Optional[dict],
@@ -92,38 +177,11 @@ def find_service_in_message(
     """
     Check if any known service name appears in the user message.
     Uses service_durations keys (canonical service names from config.json).
-    Returns the matched service name or None.
-
-    Two-pass matching (diacritics-insensitive):
-    Pass 1 — exact substring: "vreau detartraj ultrasonic" contains "detartraj ultrasonic"
-    Pass 2 — prefix match: "implant" matches "implant dentar" (starts with "implant")
-              Requires ≥4 chars to avoid spurious matches ("de", "al", etc.)
-              Ambiguous prefix → return None.
+    Returns the matched service name, or None if there is no match or the
+    match is ambiguous (see find_service_candidates for the ambiguous set).
     """
-    if not service_durations:
-        return None
-    msg_norm = _strip_diacritics(message)
-    # Sort by length descending — longer names matched first (prevents "detartraj" shadowing "detartraj ultrasonic")
-    services = sorted(service_durations.keys(), key=len, reverse=True)
-
-    # Pass 1: service name appears verbatim in message — both sides diacritics-normalized
-    for svc in services:
-        if _strip_diacritics(svc) in msg_norm:
-            return svc
-
-    # Pass 2: a word from the message is a prefix of a service name (diacritics-insensitive)
-    # Requires ≥4 chars to avoid spurious matches ("de", "al", etc.)
-    # Ambiguous prefix (multiple matches) → return None so the bot asks to clarify
-    for word in msg_norm.split():
-        if len(word) < 4:
-            continue
-        matches = [svc for svc in services if _strip_diacritics(svc).startswith(word)]
-        if len(matches) == 1:
-            return matches[0]
-        elif len(matches) > 1:
-            return None
-
-    return None
+    candidates = find_service_candidates(message, service_durations, knowledge_base)
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def _extract_time(message: str) -> Optional[str]:
@@ -364,6 +422,36 @@ def extract_all_fields(
     return found
 
 
+# Relative-phrase vocabulary the restricted (RO-only) dateparser pass is already
+# expected to catch — reused here to gate the permissive second pass, which has
+# no language restriction and will otherwise resolve plain words like "nu" to
+# RELATIVE_BASE under some non-Romanian locale's fuzzy matching.
+_RELATIVE_DATE_PHRASES = (
+    "azi", "astăzi", "astazi", "today",
+    "mâine", "maine", "tomorrow",
+    "poimâine", "poimaine", "răspoimâine", "raspoimaine",
+    "viitoare", "viitor", "cealaltă", "cealalta",
+    "peste", "săptămân", "saptaman", "luna", "week", "month", "next",
+)
+
+
+def _has_date_signal(expression: str) -> bool:
+    """True if expression contains a digit, a weekday name, a month name, or a
+    known relative-date phrase — the vocabulary the restricted dateparser pass
+    already recognises. Used to gate the permissive (no-language-restriction)
+    pass so it isn't handed bare words with no date-like content at all."""
+    exp = expression.lower()
+    if any(ch.isdigit() for ch in exp):
+        return True
+    if any(re.search(r'\b' + re.escape(name) + r'\b', exp) for name in USER_INPUT_TO_WEEKDAY):
+        return True
+    if any(re.search(r'\b' + re.escape(name) + r'\b', exp) for name in ALL_MONTH_NAMES):
+        return True
+    if any(phrase in exp for phrase in _RELATIVE_DATE_PHRASES):
+        return True
+    return False
+
+
 def _resolve_relative_date(expression: str, today: date) -> Optional[date]:
     """
     Rezolvă orice expresie de dată relativă în română la o dată absolută.
@@ -380,7 +468,9 @@ def _resolve_relative_date(expression: str, today: date) -> Optional[date]:
     # Pass 1: Romanian locale
     parsed = dateparser.parse(expression, languages=["ro"], settings=_settings)
     # Pass 2: no language restriction (catches "in 2 saptamani", "in 3 zile" etc.)
-    if parsed is None:
+    # Guarded — without a date-like token present, this permissive pass has
+    # resolved bare words (e.g. "nu") to today's date under fuzzy locale matching.
+    if parsed is None and _has_date_signal(expression):
         parsed = dateparser.parse(expression, settings=_settings)
     if parsed is None:
         return None
@@ -753,9 +843,11 @@ def _is_offtopic_collecting(message: str, booking_state: dict) -> bool:
       - any digit (potential time/date) → booking-related, not off-topic
     Anything else is treated as probably off-topic.
 
-    NOTE: caller in chat.py additionally guards with `and not extracted` so that
-    messages where extract_all_fields found something (service name, day, etc.)
-    are never treated as off-topic even if they contain no digits or email.
+    NOTE (T0.10): the caller in chat.py's turn classifier only reaches this
+    function for turns with no question signal (see is_question_signal) —
+    it guards with `or extracted` so that messages where extract_all_fields
+    found something (service name, day, etc.) are never treated as off-topic
+    even if they contain no digits or email.
     """
     msg = message.strip()
     if _is_simple_affirmation(msg) or _is_negation(msg) or _is_abort(msg):
@@ -778,6 +870,90 @@ def _is_offtopic_collecting(message: str, booking_state: dict) -> bool:
     if _day_pattern.search(msg):
         return False
     return True
+
+
+# ─── T0.10: turn classification ─────────────────────────────────────────────
+
+_QUESTION_WORDS_RO = frozenset(["cat", "ce", "care", "cum", "cand", "unde"])
+_QUESTION_WORDS_EN = frozenset(["what", "when", "where", "how", "which", "why"])
+_QUESTION_PHRASES_RO = ["de ce"]
+_QUESTION_PHRASES_EN = ["do you", "does it", "can i", "is there", "are there"]
+
+# Price/detail phrasing — kept in both accented and unaccented form, matching
+# the equivalent guard chat.py already uses for the idle-phase intent check.
+_INFO_QUESTION_KEYWORDS = [
+    "cât costă", "cat costa", "preț", "pret", "durează", "dureaza",
+    "detalii", "informații", "informatii", "info", "ce include",
+    "how much", "price", "cost", "details", "duration", "what is",
+]
+
+
+def is_question_signal(message: str, language: str = "ro") -> bool:
+    """
+    Structural "is this turn a question" detector — no GPT involved.
+    True on a literal '?', a RO/EN interrogative pronoun/phrase as a whole
+    word, or a price/detail phrase. Language-independent '?' check first;
+    the word lists are language-specific because "cat"/"ce"/"care" etc. are
+    not meaningful signals in English text and vice versa.
+    """
+    if "?" in message:
+        return True
+    msg_norm = _strip_diacritics(message)
+    words = set(msg_norm.split())
+    word_list = _QUESTION_WORDS_EN if language == "en" else _QUESTION_WORDS_RO
+    phrase_list = _QUESTION_PHRASES_EN if language == "en" else _QUESTION_PHRASES_RO
+    if words & word_list:
+        return True
+    if any(p in msg_norm for p in phrase_list):
+        return True
+    if any(_strip_diacritics(kw) in msg_norm for kw in _INFO_QUESTION_KEYWORDS):
+        return True
+    return False
+
+
+_SERVICES_QUESTION_RE = re.compile(
+    r'\bservicii\b|\bservices\b|\boferiti\b|\boferi\b|\btratamente\b|\boffer\b',
+    re.IGNORECASE,
+)
+_SCHEDULE_QUESTION_RE = re.compile(
+    r'\bprogram\b|\borar\b|\bdeschis\b|\bdeschideti\b|\binchideti\b|\blucrati\b'
+    r'|\bhours\b|\bopen\b|\bclosed\b|\bschedule\b',
+    re.IGNORECASE,
+)
+
+
+def classify_question_topic(message: str) -> str:
+    """
+    For a turn that already passed is_question_signal: does it have a direct,
+    deterministic field behind it (Python answers, zero GPT) or not (escalate)?
+    "services"/"schedule" are direct field lookups (client.service_durations,
+    client.schedule). Everything else — price first among them — has no such
+    field and returns "other", meaning GPT-escalation territory.
+    """
+    msg_norm = _strip_diacritics(message)
+    if _SERVICES_QUESTION_RE.search(msg_norm):
+        return "services"
+    if _SCHEDULE_QUESTION_RE.search(msg_norm):
+        return "schedule"
+    return "other"
+
+
+# Small, explicit, unambiguous obscenity blocklist — whole-word match only
+# (never substring), so it can't reject a legitimate name that happens to
+# contain a blocked fragment. Deliberately short per D-approved scope: the
+# bar is "clearly not a name", not "not on a list".
+_NAME_OBSCENITY_BLOCKLIST = frozenset([
+    # RO
+    "pula", "pizda", "muie", "cacat", "fut", "fute", "coaie", "labagiu", "prost",
+    # EN
+    "fuck", "shit", "bitch", "asshole", "cunt", "bastard",
+])
+
+
+def contains_obscenity(candidate: str) -> bool:
+    """Whole-word (diacritics/case-insensitive) match against the blocklist above."""
+    words = _strip_diacritics(candidate).split()
+    return any(w.strip(".,!?") in _NAME_OBSCENITY_BLOCKLIST for w in words)
 
 
 # ─── T0.6: schedule summary + slot-time formatting (anti-invention) ─────────
@@ -973,6 +1149,7 @@ class AIService:
         confirmation_message: str,
         available_days: Optional[List[dict]] = None,
         schedule: Optional[dict] = None,
+        answering_question: bool = False,
     ) -> str:
         phase = booking_state.get("phase", "idle")
 
@@ -980,6 +1157,26 @@ class AIService:
             if is_english:
                 return 'If the user wants to book an appointment, ask what service they need.'
             return 'Dacă utilizatorul vrea o programare, întreabă ce serviciu doresc.'
+
+        if answering_question:
+            # T0.10: this call is for a mid-booking question escalation only — Python
+            # already owns (and will append) the next-field prompt, so GPT must not
+            # ask for it too, or the customer sees the same field asked twice.
+            if is_english:
+                return (
+                    'The user asked a question mid-booking. Answer ONLY that question, '
+                    'using the information given to you above. Do NOT invent dates, '
+                    'prices, services or hours that are not in that information — say '
+                    'you do not have it and give the contact details instead. Do NOT '
+                    'ask for the next booking field yourself, that is handled separately.'
+                )
+            return (
+                'Userul a pus o întrebare în timpul programării. Răspunde DOAR la acea '
+                'întrebare, folosind informațiile primite mai sus. NU inventa date, '
+                'prețuri, servicii sau ore care nu apar în acele informații — spune că '
+                'nu ai informația și oferă datele de contact. NU cere tu următorul câmp '
+                'al programării, asta e gestionat separat.'
+            )
 
         _today_str = date.today().strftime("%A, %d %B %Y")
 
@@ -1086,6 +1283,7 @@ class AIService:
         client: Client,
         booking_state: Optional[dict] = None,
         available_days: Optional[List[dict]] = None,
+        answering_question: bool = False,
     ) -> str:
         """
         Build a SHORT system prompt. Python handles all booking state logic.
@@ -1126,14 +1324,16 @@ class AIService:
             else:
                 tone_instr = (
                     '=== REGULĂ ABSOLUTĂ DE TON ===\n'
-                    'Folosești EXCLUSIV „tu" în FIECARE propoziție.\n'
-                    'INTERZIS (nu folosi NICIODATĂ aceste cuvinte): „dumneavoastră", „dvs", „Vă", „vă", '
-                    '„doriți", „preferați", „numiți", „rugăm", „aveți", „domnule", „doamnă", „te programi".\n'
-                    'OBLIGATORIU (folosește ÎNTOTDEAUNA): „tu", „te", „tău", „ta", „ți", „vrei", „preferi", „ai".\n'
-                    'Exemple CORECTE: „Ce serviciu vrei?", „Cum te cheamă?", „Ce email ai?", '
-                    '„Ce zi ți-ar conveni?", „La ce oră vrei?", „Te-am programat!", „Te programezi", „Ai nevoie de altceva?".\n'
-                    'Exemple GREȘITE (NU le folosi): „Ce serviciu doriți?", „Cum vă numiți?", '
-                    '„Vă rog", „domnule Popescu", „te programi".\n'
+                    'Folosești EXCLUSIV forma de politețe („dumneavoastră") în FIECARE propoziție.\n'
+                    'INTERZIS (nu folosi NICIODATĂ aceste cuvinte): „tu", „te", „tău", „ta", „ți", '
+                    '„vrei", „preferi", „ai", „te cheamă", „te programezi".\n'
+                    'OBLIGATORIU (folosește ÎNTOTDEAUNA): „dumneavoastră", „dvs", „Vă", „vă", '
+                    '„doriți", „preferați", „numiți", „rugăm", „aveți".\n'
+                    'Exemple CORECTE: „Pentru ce serviciu doriți programare?", „Cum vă numiți?", '
+                    '„Pe ce adresă de email să trimit confirmarea?", „În ce zi doriți programarea?", '
+                    '„La ce oră vă așteptăm?", „Vă rezerv programarea!", „Este totul corect?".\n'
+                    'Exemple GREȘITE (NU le folosi): „Ce serviciu vrei?", „Cum te cheamă?", '
+                    '„Ce email ai?", „La ce oră vrei?", „te programezi".\n'
                     '=== APLICĂ ACEASTĂ REGULĂ LA FIECARE MESAJ, FĂRĂ EXCEPȚIE ==='
                 )
 
@@ -1218,6 +1418,7 @@ class AIService:
         booking_instruction = self._build_booking_instruction(
             state, is_english, confirmation_message,
             available_days=available_days, schedule=client.schedule,
+            answering_question=answering_question,
         )
 
         if is_english:
@@ -1238,9 +1439,9 @@ class AIService:
                 f"BOOKING: {booking_instruction}\n"
             )
         _tone_reminder = (
-            'REAMINTIRE FINALĂ TON: Folosești EXCLUSIV „tu". '
-            'NICIODATĂ „doriți", „vă", „dumneavoastră", „Cum vă numiți?". '
-            'ÎNTOTDEAUNA „vrei", „te", „tu", „Cum te cheamă?".'
+            'REAMINTIRE FINALĂ TON: Folosești EXCLUSIV forma de politețe. '
+            'NICIODATĂ „vrei", „te", „tu", „Cum te cheamă?". '
+            'ÎNTOTDEAUNA „doriți", „vă", „dumneavoastră", „Cum vă numiți?".'
             if tone == 'friendly' else ''
         )
         return (

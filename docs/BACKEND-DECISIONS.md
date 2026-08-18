@@ -479,6 +479,152 @@ argument, not silently left red.
 
 ---
 
+## D19 — Tone default is formal ("dumneavoastră") for every client, superseding the old informal-by-default rule
+
+**Decided.** The system prompt's tone block, for the default/`friendly` tone
+(`ai_service.py::build_system_prompt()`, both the main `REGULĂ ABSOLUTĂ DE
+TON` block and the closing `REAMINTIRE FINALĂ TON` reminder), now instructs
+formal address (`dumneavoastră`/`Vă`/`doriți`/etc.) using the approved
+wording table's own phrasings as the CORRECT examples, and the old informal
+forms (`tu`/`te`/`Cum te cheamă?`) as the WRONG examples. This inverts the
+previous rule, which forbade `dumneavoastră` outright, in capitals, three
+times, for exactly this tone value. `tone == "formal"` was already correct
+and untouched; `tone == "casual"` is untouched (still deliberately informal
+if a client explicitly opts into it).
+
+**Why.** `widget.get('tone', 'friendly')` (`ai_service.py:1180`) makes
+`friendly` both the DEFAULT for any client with no `tone` key at all and an
+explicit value. Every string in `app/messages.py` (the approved wording
+table, T0.6/T0.6b/T0.6c) is formal. A client on the default tone therefore
+ran two contradictory tone rules in the same conversation: Python-emitted
+booking text formal, GPT instructed under an absolute, capitalized,
+thrice-repeated rule to never use the same forms. Dobre's instruction for
+T0.7 was explicit: formal everywhere, for every client — this is what the
+approved wording table already encodes, so the code should stop fighting it.
+
+Of the 8 client config folders, only `demo_professional_ro` sets `tone`
+explicitly (`"friendly"`); the other 7 have no `tone` key and got the same
+informal default at runtime. None of the 8 sets `tone: "casual"`, so no
+client had *deliberately* opted into informal — the contradiction was purely
+a code-level default, not a per-client choice being overridden. Fixing the
+default branch's text therefore resolves the contradiction for all affected
+clients without touching any client config file (out of scope this task —
+see the report's Defect 5(c) for the full per-client list).
+
+**Rejected.** Changing `widget.get('tone', 'friendly')`'s default value to
+`'formal'` — would silently change which *branch* runs for every client
+based on a magic default, rather than fixing what the existing default
+branch actually says; also out of proportion to what a docs/text-only defect
+needs. Forcing `tone == 'casual'` clients through the formal branch in code
+— no client currently sets `casual`, so there was nothing to force; if one
+ever does, that is a deliberate choice this decision does not override.
+
+**Consequence.** Two pre-existing tests in `tests/test_collected_hint.py`
+(`TestFriendlyToneNonFormal::test_friendly_tone_first_line_has_exclusiv_tu`,
+`TestBugFix3ToneInstruction::test_friendly_uses_tu_ro`) still pass after this
+change, but only coincidentally — their assertions look for the literal
+substrings `"tu"` and the *absence* of `"Folosești „dumneavoastră""`, both of
+which are still technically true of the new (inverted) text for unrelated
+reasons (`"tu"` now appears only inside the forbidden-word list; the new
+formal instruction is phrased `"Folosești EXCLUSIV forma de politețe
+(„dumneavoastră")"`, not the literal substring the old assertion checked
+for). Their docstrings ("tone=friendly → prompt instructs 'tu'") are now
+false. Left unedited this session — they pass, and BACKEND.md §4 only
+requires arguing a change when a test *fails*— but flagged as a Finding for
+whichever task next touches this area, since the coincidence is fragile and
+a future refactor could break it silently.
+
+**Revisit if.** A client is deliberately onboarded with `tone: "casual"` and
+Dobre wants that respected as written (this decision doesn't touch that
+branch, so it already would be) — or if Dobre decides the two
+coincidentally-passing tests above should be corrected now rather than left
+for later.
+
+---
+
+## D20 — T0.10 turn-classification order and escalation boundary
+
+**Decided.** A collecting/scheduling-phase turn is classified, in this order,
+before Python decides Python-vs-GPT: (0) the message that just triggered
+idle→collecting this turn (FRESH_INTENT) short-circuits classification
+entirely; (1) affirmation/negation/abort (unchanged, pre-existing helpers);
+(2) INVALID_NAME — a same-turn name extraction matching a small RO/EN
+obscenity blocklist, rejected up to twice then accepted on the third attempt;
+(3) AMBIGUOUS_SERVICE — a partial service match with ≥2 candidates; (4)
+question-signal split: no signal → PLAIN_ANSWER (Python renders the next
+field) or NONE_OF_THESE (canned Python redirect) exactly as `_is_offtopic_
+collecting()`/`extracted` decided before, just no longer reachable by a turn
+that also contains a question; a signal present → topic-classified into
+"services" (Python, from `client.service_durations`), "schedule" (Python,
+from `client.schedule` via `_build_schedule_summary()`), or "other" — price
+first among them — which escalates to GPT once per turn, with any field
+extracted that same turn already committed to `booking_state` beforehand.
+
+**Escalation boundary, exactly.** Python alone: FRESH_INTENT, affirmation/
+negation/abort, INVALID_NAME, AMBIGUOUS_SERVICE, PLAIN_ANSWER, NONE_OF_THESE,
+and the "services"/"schedule" question topics. GPT: only the "other" question
+topic. The line is "does Python have complete, deterministic information to
+build a specific, correct reply on its own" — true for a known field, a known
+candidate set, or a known validity rule; false for open-ended content,
+including genuinely off-topic chatter with no structural signal at all
+(NONE_OF_THESE stays Python-only, by explicit instruction — escalation is for
+uncertainty between "answer" and "question," not for the no-signal case,
+which is treated as the abuse surface and gets a deterministic canned reply).
+
+**Why.** This replaces SC4's single `_is_offtopic_collecting(msg,
+booking_state) and not extracted` line (`chat.py`, previously ~1120), which
+conflated two different questions — "does this turn contain a question" and
+"is this turn off-topic" — into one boolean, and evaluated it for every
+mid-flow turn including the one that had just started the booking. That
+conflation is the root cause named in the task: turn 1 of a booking
+("programare") had no structural off-topic carve-out and no extraction hit,
+so it read as off-topic; a message that both asked a question and extracted a
+field (`"and not extracted"`) always read as *not* off-topic, so the question
+itself was silently dropped. Splitting "is this a question" out as its own,
+first-class signal — checked before, not tangled with, the off-topic
+determination — fixes both without weakening D5: a clean booking's turns are
+all FRESH_INTENT/PLAIN_ANSWER/affirmation/negation, none of which call GPT.
+
+**Rejected.** Escalating NONE_OF_THESE to GPT too (the original proposal at
+the approval gate, reasoning that "not confident this is a plain answer"
+covers it) — rejected by Dobre: defects 1 and 3 are fixed by correct
+classification, not by escalation, and a message with zero structural signal
+is exactly the input an abuse-resistant flow should answer deterministically,
+not hand to a model. Escalating "services"/"schedule" questions to GPT — both
+are direct lookups against data Python already has (the same list
+`ASK_SERVICE` renders; the same `_build_schedule_summary()` call
+`ASK_DAY_WITH_SCHEDULE` already makes) — escalating would make a
+deterministic answer non-deterministic and cost a GPT call for nothing.
+
+**Consequence.** GPT is now reachable mid-booking for "other" questions
+(price first among them) in a path that previously never reached it — SC4's
+off-topic branch returned a fixed Python redirect and never called GPT at
+all. This is a deliberate widening, not a regression: D5's guarantee — a
+*clean* booking makes zero GPT calls — is unaffected, because a clean booking
+by construction has no question turns. `build_system_prompt()` and
+`_build_booking_instruction()` gained an `answering_question: bool = False`
+parameter (default preserves all existing call sites unchanged) so the
+escalation call can tell GPT to answer only, using the client's own data, and
+not also ask for the next field — Python appends that deterministically
+afterward, whether the GPT call succeeds or falls back to
+`OPENAI_GENERIC_ERROR` after a network failure.
+
+A known, unfixed interaction: a question asked while `awaiting_field ==
+"name"` never reaches this classifier at all — the pre-existing, out-of-scope
+Universal name re-ask (`chat.py`, fires whenever name extraction fails while
+awaiting name) intercepts first and always returns "Cum te cheamă?"/"What's
+your name?" regardless of what the message actually said. Not touched this
+session — it predates T0.10 and wasn't named in scope.
+
+**Revisit if.** A future task wants questions answered while `awaiting_field
+== "name"` too (would require reordering relative to the Universal name
+re-ask, which is T0.6d/T1.5 territory) — or if the "other" question topic
+grows enough direct-lookup sub-categories (hours-for-a-specific-day, a
+specific service's price if that's ever added to client config) that more of
+it can move to the Python-only side of the boundary above.
+
+---
+
 ## Template
 
 ```

@@ -25,6 +25,7 @@ DEFAULT_BOOKING_STATE = {
     "proposed_time": None,
     "awaiting_field": None,
     "awaiting_booking_confirm": False,
+    "name_reject_count": 0,
 }
 
 
