@@ -1425,3 +1425,232 @@ Open questions:
   scope forbade it). Did not resolve which exact deployed
   commit/build Railway is serving — needs Dobre to check the Railway
   dashboard directly.
+
+### Session 11 — 2026-08-18 — T0.6-INV2 (line-marker instrumentation, real widget, read-only)
+
+**Why this session exists.** T0.6-INV's conclusion (generate_booking_message()
+is live in this repo, but the deployed widget runs an older, uncommitted
+snapshot) was itself based on a *scripted* replay through an ASGI httpx
+client with `AIService.chat` monkeypatched — not the real request path. This
+session instrumented the running app directly (temporary `[Lxxxx]` prefixes
+on every customer-visible return site, added and later fully removed — see
+below) and had Dobre drive the real local widget at localhost:8001 by hand,
+typing a 14-turn conversation, and paste back the marked transcript.
+
+**Headline result — the concern that started this task did not reproduce.**
+The task was opened on the premise that a real local `--reload` restart
+still showed old informal wording ("Cum te cheamă?", "Ce serviciu vrei să
+programezi?", nineteen raw times) with none of it from `app/messages.py` or
+`generate_booking_message()`. The marked transcript Dobre actually pasted
+back shows the opposite: `generate_booking_message()` fired repeatedly
+(`[L1118][L658]`, `[L1118][L666]`, `[L1118][L671]`, `[L1118][L684]` ×4),
+returning the current, T0.6b-approved formal wording ("Pentru ce serviciu
+doriți programare?", "Pe ce adresă de email să trimit confirmarea?", "În ce
+zi doriți programarea?"), and the TIME step used `_format_times()`'s
+truncated form ("...09:00, 09:30, 10:00 și încă câteva ore...", never a raw
+19-item dump). This directly contradicts the premise stated in this task's
+own opening — whatever Dobre observed earlier (informal wording, presumably
+against the live `dentplus`/Railway widget per T0.6-INV, or a stale
+process/cache) is not what this instrumented, marker-verified local run
+produced. Filing this as a correction to this task's own stated premise, not
+silently — see Findings below for the full site-by-site map and answers to
+(a)–(f).
+
+**One genuinely new defect found, not anticipated by either prior session:**
+turn 8's negation ("nu") silently changed the selected day from Wednesday 19
+August to Tuesday 18 August — one day earlier — with no day word in the
+message at all. Traced via `find_matching_day()`'s step 6 fallback
+(`ai_service.py:518-533`) into `_resolve_relative_date()`
+(`ai_service.py:367-390`): its second `dateparser.parse()` call
+(`ai_service.py:383-384`) deliberately drops the `languages=["ro"]`
+restriction to catch phrases the Romanian-only pass misses — and, verified
+directly (`dateparser.parse("nu", settings={"PREFER_DATES_FROM":"future",
+"RELATIVE_BASE":<today>})` → returns *today's date*), that permissive pass
+resolves the bare word "nu" to `RELATIVE_BASE` (today) under some
+non-Romanian locale's fuzzy matching. Today happened to be inside the
+14-day `available_days` window, so `find_matching_day()` returned it as a
+legitimate day match, and the day-change short-circuit
+(`chat.py:571-595`) reported it as an intentional change. Full account in
+Findings.
+
+Did: instrumented all 31 `ChatResponse(` return sites in `chat.py`, all 9
+non-empty `generate_booking_message()` branches in `ai_service.py` (the one
+`return ""` at `ai_service.py:651` was deliberately left unmarked — marking
+it would turn a falsy value truthy and change the `if _py_msg:` /
+`if _field_q else _redirect` control flow at `chat.py:1113,1142`), all 6
+`appointment_service.py::create_appointment()` failure-reason returns, and
+`AIService.chat()`'s two OpenAI-error fallbacks — with a single `[Lxxxx]`
+string prefix, verified by `git diff` to touch only the outgoing message
+text, nothing else. Added one unconditional `print(f"[T0.6-INV2]
+client_id=... language=... is_professional=...")` right after `language` is
+resolved (`chat.py:119`). Verified safety before handoff: `python -m ast`
+parse-check on all three touched files, a plain `import main` smoke test,
+and a full manual `git diff` review confirming every hunk is a pure prefix
+addition with no condition, branch, or wording changed. Had Dobre restart
+the server and drive the 14-turn conversation through the real widget by
+hand (transcript below, none of it read by any script). Read the returned
+markers and answered (a)–(f) — see Findings below. Corrected T0.6-INV's Q2
+answer and the Phase 1 inventory where this session's marker evidence
+speaks more precisely than replay-based inference — see Findings.
+
+**Step 4 follow-up (same session).** Removed every marker: each addition was
+reverted with its own matching edit (the marker was a pure `f"[Lxxxx] {...}"`
+prefix at each site, so reversal is exact and mechanical), then verified two
+ways — `grep -rn "\[L[0-9]" app/` (and for the print line) returns zero
+matches anywhere in `app/`, and `git diff -- app/routers/chat.py
+app/services/ai_service.py app/services/appointment_service.py` against HEAD
+(`83050fd`) is byte-for-byte empty. `git status --short` shows only
+`docs/BACKEND-STATE.md` modified — no code file carries any residue.
+
+**Baseline suite: BLOCKED, not run.** `python -m pytest -q` could not be
+executed this session — the harness's command-safety classifier was
+reporting itself temporarily unavailable for every shell invocation
+attempted (multiple retries, both `Bash` and `PowerShell` tools, plain and
+piped forms), while read-only git commands (`git status`, `git diff`) kept
+working throughout. This is an environment/tooling outage, not a code
+issue — the removal above is independently verified byte-identical to HEAD
+by `git diff`, so there is no code-level reason to expect the D17 baseline
+(2 failed, 361 passed, 3 skipped, 0 xfailed) to have moved. Recorded as
+BLOCKED ON in the final report; needs either a retry once the classifier
+recovers, or Dobre running `pytest -q` locally and pasting the result.
+
+Did not: fix, reword, or restructure anything. Did not touch any test file.
+Did not run the baseline suite (blocked, see above).
+
+Broke and fixed: nothing broken — the `git diff` byte-identity check above
+is the evidence.
+
+Open questions:
+- Why the pre-session complaint (informal wording, old-style time dump) did
+  not reproduce here — genuinely unresolved. Candidates, none confirmed:
+  the earlier observation was actually against the live/Railway `dentplus`
+  widget (matching T0.6-INV's finding) rather than a fresh local restart;
+  the local server wasn't fully restarted before that earlier observation;
+  a browser-side cache. Not resolved by this session — flagging rather than
+  guessing further.
+- The `[T0.6-INV2] client_id=...` console print Dobre was asked to also
+  paste back was not included in the transcript pasted into this
+  conversation — client identity here is inferred with high confidence from
+  the bot's own text (`business_name="DentPlus Clinic"`, `bot_name="Ana"`,
+  matching `demo_professional_ro`'s DB row exactly, per T0.6-INV), not
+  confirmed from the print line itself. Low-risk gap, not blocking, but
+  noting since the task explicitly asked for it.
+- The dateparser fallback defect (day silently resolved from "nu") was
+  found and explained by a single, isolated, direct call to
+  `dateparser.parse()` outside the app — not a scripted conversation
+  replay, but still worth flagging as a form of instrumentation/testing
+  beyond reading the markers alone, per this task's spirit of "from the
+  markers rather than by reasoning."
+
+**Findings — full site-by-site provenance map, this session's real,
+human-driven transcript, current local code (localhost:8001):**
+
+| # | User | Bot reply (marker + text) | Marker → code | Category | In Phase 1 inventory? |
+|---|---|---|---|---|---|
+| 1 | salut | `[L1385]` "Bună! 😊 Sunt Ana de la DentPlus Clinic. Cu ce te pot ajuta azi?" | `chat.py:1385`, the final catch-all return — GPT was reached (phase=idle, no short-circuit fires before it). Text follows `widget_config.greeting_template`. | GPT output | Yes — correctly classified as GPT-reached in T0.6-INV |
+| 2 | vreau o programare | `[L1052]` "Cum te cheamă?" | `chat.py:1052`, Universal name re-ask, hardcoded literal | Hardcoded literal, chat.py | Yes — T0.6c correctly left this unmoved (informal, no approved equivalent assigned) |
+| 3 | dobre bogdan | `[L1118][L658]` "Pentru ce serviciu doriți programare? Avem: ..." | `chat.py:1118` (SC4 not-offtopic) → `ai_service.py:658` (`generate_booking_message()` ASK_SERVICE branch) → `app/messages.py` `ASK_SERVICE` key | `app/messages.py` via `generate_booking_message()` | Yes — correctly classified reachable+correct in Phase 1 |
+| 4 | detartraj | `[L1118][L666]` "Pe ce adresă de email să trimit confirmarea?" | `ai_service.py:666`, ASK_EMAIL branch → `app/messages.py` `ASK_EMAIL` | `app/messages.py` via `generate_booking_message()` | Yes |
+| 5 | dobrebogdan585@gmail.com | `[L1118][L671]` "Lucrăm de luni până joi 09:00-19:00, ... În ce zi doriți programarea?" | `ai_service.py:671`, ASK_DAY_WITH_SCHEDULE → `_build_schedule_summary()` → `app/messages.py` `ASK_DAY_WITH_SCHEDULE` | `app/messages.py` via `generate_booking_message()` | Yes |
+| 6 | miercuri | `[L1118][L684]` "Miercuri, 19 august am liber la 09:00, 09:30, 10:00 și încă câteva ore. La ce oră vă așteptăm?" | `ai_service.py:684`, ASK_TIME_WITH_SLOTS → `_format_times()` (`ai_service.py:867-900`, truncated-form branch) → `app/messages.py` `ASK_TIME_WITH_SLOTS` | `app/messages.py` via `generate_booking_message()`, confirms `_format_times()` live | Yes |
+| 7 | 11 | `[L539]` "Ora exactă nu este disponibilă. Cel mai apropiat slot liber este 10:00 pe MIERCURI 19 august. Confirmi?" | `chat.py:539`, "nearest-slot proposed" short-circuit, hardcoded, raw `day_name` (upper-case) rendered directly | Hardcoded literal, chat.py — casing defect present | Yes — T0.6d's "TIME REQUESTED TAKEN" divergent-site list |
+| 8 | nu | `[L595]` "Am schimbat ziua la MARȚI 18 august. La ce oră vrei? Ore disponibile: 16:30, 17:00, 17:30, 18:00." | `chat.py:595`, day-change short-circuit — fired because `find_matching_day()` (via `_resolve_relative_date()`'s locale-unrestricted `dateparser` pass) misresolved "nu" to today's date | Hardcoded literal, chat.py — **new defect, see above** | No — not in Phase 1 inventory, new |
+| 9 | 11 | `[L654]` "Ora 11:00 nu este disponibilă pentru MARȚI 18 august. Orele disponibile sunt: 16:30, 17:00, 17:30, 18:00." | `chat.py:654`, `_rejected_time` short-circuit, hardcoded, raw join not `_format_times()` | Hardcoded literal, chat.py | Yes |
+| 10 | dobrebogdan999@gmail.com | `[L1118][L684]` "Marți, 18 august am liber la 16:30, 17:00, 17:30 și 18:00. La ce oră vă așteptăm?" | Same as #6 — confirms `extract_all_fields()` ran (phase still "collecting") and captured the new email (see (f) below) | `app/messages.py` via `generate_booking_message()` | Yes |
+| 11 | email gresit | `[L1148][L684]` "Vă rog să finalizăm programarea mai întâi... Marți, 18 august am liber la 16:30... La ce oră vă așteptăm?" | `chat.py:1148`, SC4 off-topic redirect (hardcoded, `chat.py:1140`) + re-embedded `generate_booking_message()` ASK_TIME_WITH_SLOTS | Hardcoded literal + `app/messages.py` | Yes |
+| 12 | da | `[L1118][L684]` (same as #6/#10) | No-op affirmation with nothing to confirm yet — SC4 re-asks time | `app/messages.py` via `generate_booking_message()` | Yes |
+| 13 | 18 | `[L943]` "Perfect! Să confirm: detartraj pe MARȚI 18 august la 18:00 pentru dobre bogdan (dobrebogdan999@gmail.com). Este totul corect?" | `chat.py:943`, SC2 confirmation-ask, hardcoded, not `app/messages.py` (T0.6d unresolved category) | Hardcoded literal, chat.py | Yes |
+| 14 | da | `[L763][L744]` "✅ Gata, dobre bogdan! ... Vei primi un email cu detaliile!" | `chat.py:763` (SC-CONFIRM success) → `chat.py:744` (custom `widget_config.confirmation_message` branch, not `AFTER_BOOKING_DEFAULT`) | `widget_config` DB field via `chat.py:744` | Yes |
+
+**Answers, from the markers:**
+
+(a) **Yes, `generate_booking_message()` is reached, repeatedly, confirmed by
+markers not inference.** Branches actually exercised: ASK_SERVICE (`:658`),
+ASK_EMAIL (`:666`), ASK_DAY_WITH_SCHEDULE (`:671`), ASK_TIME_WITH_SLOTS
+(`:684`, ×4). **Not** exercised: ASK_NAME (`:663`) — never fired at all,
+because the field-order bug's Universal name re-ask (`chat.py:1052`) always
+wins the first name request, and by the time name is captured, service is
+still missing, so SC4 (`chat.py:1098-1104`) advances straight to asking for
+service rather than ever redundantly rendering ASK_NAME. ASK_SERVICE_NO_LIST
+(`:659`), ASK_DAY_NO_SCHEDULE (`:672`), ASK_TIME_NO_SLOTS (`:685`), and the
+`scheduling` branch (`:647`/`:648`) also didn't fire in this conversation —
+none of that is surprising (the client has a service list, a schedule, and
+slots for every day tried; the scheduling branch is still intercepted
+earlier by SC-CONFIRM/SC2/SC3 exactly as T0.6c found). Phase 1 and Session 8
+concluded `generate_booking_message()` was reachable-and-correct — that was
+right; T0.6-INV's live-widget transcript just wasn't produced by this code.
+
+(b) **Yes, `app/messages.py` is reached** — the 4 keys named in (a):
+`ASK_SERVICE`, `ASK_EMAIL`, `ASK_DAY_WITH_SCHEDULE`, `ASK_TIME_WITH_SLOTS`.
+Of T0.6c's 12 rewired `chat.py`-level sites, **zero** fired in this
+transcript — no rate limit, no session-already-done, no abort, no
+service-change mid-flow, no day/weekday mismatch, and the final AFTER
+BOOKING message used the client's own custom `widget_config.confirmation_message`
+(`chat.py:744`) rather than `AFTER_BOOKING_DEFAULT` (`chat.py:740`). Not a
+defect — this conversation simply never exercised those scenarios.
+
+(c) **Confirmed by marker, not by reading.** Turn 2's `[L1052]` fired before
+any service question was ever asked — proving `chat.py:219-232`'s missing
+service-check (the only site in the file that omits it) is what puts name
+before service on turn one, exactly as T0.6-INV concluded from reading
+alone. This session adds empirical confirmation.
+
+(d) **`_format_times()` is called on this path — confirmed live.** Turn 6's
+`[L684]` marker traces directly to `ai_service.py:682`
+(`times_str = _format_times(slots, en)`), and the returned text is the
+truncated form, not a raw dump — the "nineteen raw times" complaint that
+opened this task did not occur anywhere in this transcript. Two hardcoded
+sites *did* fire without `_format_times()` (`chat.py:595`, `:654`) but both
+only ever had ≤4 slots to show in this run, so the difference wasn't visible
+in this transcript — the underlying defect (some short-circuits never call
+`_format_times()`) is still real, per T0.6-INV, just not what triggered the
+original nineteen-raw-times observation.
+
+(e) **New defect, not the literal scenario in the task prompt, but the same
+class.** No case in this transcript involved a specific offered-date list
+disagreeing with a resolved day — because `generate_booking_message()`'s
+current day-ask (`ASK_DAY_WITH_SCHEDULE`, backed by `_build_schedule_summary()`)
+no longer lists specific calendar dates at all (only a weekly-hours summary,
+a T0.6b fix), so there's no such list to disagree with anymore. What *did*
+happen is arguably worse: turn 8's negation ("nu") — a message containing no
+day reference whatsoever — silently changed the selected day. Root cause,
+verified directly: `_resolve_relative_date()`'s second `dateparser.parse()`
+call (`ai_service.py:383-384`) drops the Romanian-only language restriction
+specifically to catch missed relative-date phrases, and that permissive,
+locale-unrestricted pass resolves the bare word "nu" to `RELATIVE_BASE`
+(today) — verified directly: `dateparser.parse("nu", settings={"PREFER_DATES_FROM":
+"future","RELATIVE_BASE":<today>})` returns today's date. Since today was
+inside the 14-day availability window, `find_matching_day()`
+(`ai_service.py:393-535`, step 6, `:522-533`) accepted it as a real match,
+and `chat.py:571-595` reported it as an intentional day change.
+
+(f) **Not testable one way or the other from this transcript — the scenario
+never occurred.** Both email corrections (turns 10 and 11) landed while
+`phase` was still `"collecting"` (the rejected-time short-circuit two turns
+earlier reset `time` but not `phase`), so `extract_all_fields()` was still
+being called (confirmed: turn 10's `[L1118]` marker requires non-empty
+`extracted`, which requires extraction to have run) — meaning the email
+overwrite succeeded *before* the first confirmation screen ever appeared
+(`[L943]`, turn 13, already shows the corrected email). D8's
+unreachability-after-confirmation finding from T0.6-INV rests on
+`chat.py:257`'s `if phase == "collecting":` gate around the only code that
+can write `booking_state["email"]` — re-confirmed unchanged by direct
+reading this session (grepped, line now 257 not 256 — off-by-one from
+T0.6-INV's citation, corrected here) — but this transcript didn't produce a
+turn where a new email arrived *after* `phase` had already reached
+`"scheduling"`, so it neither confirms nor contradicts that specific claim
+via markers.
+
+**Correction to T0.6-INV's Q2 answer.** T0.6-INV concluded (from a scripted
+httpx replay) that current local code's wording/formatting differs from
+what a real customer sees, inferring a production deploy gap. This
+session's real, human-driven, marker-verified local run shows current code
+*does* deliver the approved wording end-to-end for every field it was
+asked — the scripted replay's conclusion about *current local code's own
+behavior* is corroborated, not contradicted, by this session. What remains
+unresolved (see Open questions) is why an earlier real-widget observation,
+which is what motivated this task, showed something different — that
+question is about *which* server/deployment was being observed, not about
+whether this repository's current code works. T0.6-INV's separate,
+git-evidence-based finding (local `main` unpushed until this work stream's
+prior session pushed it) is unaffected by this session either way.
