@@ -1,0 +1,188 @@
+"""
+T0.6c: tests for app/messages.py and for byte-identical output at every
+site this task rewired to use it.
+"""
+import pytest
+
+from app.messages import MESSAGES, get_message, MessageKeyError, MessageLanguageError
+
+
+class TestMessagesModule:
+    @pytest.mark.unit
+    def test_every_key_has_ro_and_en(self):
+        missing = {
+            key: sorted(set(("ro", "en")) - set(entry.keys()))
+            for key, entry in MESSAGES.items()
+            if not {"ro", "en"}.issubset(entry.keys())
+        }
+        assert missing == {}, f"keys missing a language: {missing}"
+
+    @pytest.mark.unit
+    def test_missing_key_raises(self):
+        with pytest.raises(MessageKeyError):
+            get_message("NOT_A_REAL_KEY", "ro")
+
+    @pytest.mark.unit
+    def test_missing_language_raises(self):
+        with pytest.raises(MessageLanguageError):
+            get_message("ASK_EMAIL", "fr")
+
+    @pytest.mark.unit
+    def test_get_message_never_returns_empty_string(self):
+        for key, entry in MESSAGES.items():
+            for lang, text in entry.items():
+                assert text.strip() != "", f"{key}[{lang}] is empty"
+
+
+class TestT06cByteIdenticalRewire:
+    """
+    Pin the exact string every rewired site returned BEFORE this task,
+    now sourced through app.messages.get_message(). A regression here
+    means the extraction changed customer-visible behaviour.
+    """
+
+    @pytest.mark.unit
+    def test_message_limit_exceeded(self):
+        limit = 2000
+        assert get_message("MESSAGE_LIMIT_EXCEEDED", "ro").format(limit=limit) == (
+            "Limita de 2000 mesaje pe lună a fost atinsă. "
+            "Contactați administratorul pentru upgrade."
+        )
+        assert get_message("MESSAGE_LIMIT_EXCEEDED", "en").format(limit=limit) == (
+            "Your monthly limit of 2000 messages has been reached. "
+            "Please contact the administrator for an upgrade."
+        )
+
+    @pytest.mark.unit
+    def test_session_already_done(self):
+        assert get_message("SESSION_ALREADY_DONE", "ro") == (
+            "Programarea ta a fost înregistrată! Pentru o nouă programare "
+            "te rog să începi o conversație nouă. 😊"
+        )
+        assert get_message("SESSION_ALREADY_DONE", "en") == (
+            "Your appointment has been registered! For a new booking, "
+            "please start a new conversation. 😊"
+        )
+
+    @pytest.mark.unit
+    def test_cancelled_mid_flow(self):
+        assert get_message("CANCELLED_MID_FLOW", "ro") == (
+            "Am înțeles! Dacă vrei o nouă programare, îmi poți spune oricând."
+        )
+        assert get_message("CANCELLED_MID_FLOW", "en") == (
+            "Alright! If you'd like to make a new appointment, just let me know."
+        )
+
+    @pytest.mark.unit
+    def test_service_change_ack(self):
+        svc = "albire profesionala"
+        assert get_message("SERVICE_CHANGE_ACK_NAME", "ro").format(service=svc) == f"Schimbăm la {svc}! Cum te cheamă?"
+        assert get_message("SERVICE_CHANGE_ACK_NAME", "en").format(service=svc) == f"Switching to {svc}! What's your name?"
+        assert get_message("SERVICE_CHANGE_ACK_EMAIL", "ro").format(service=svc) == f"Schimbăm la {svc}! Care este email-ul tău?"
+        assert get_message("SERVICE_CHANGE_ACK_DAY", "ro").format(service=svc) == f"Schimbăm la {svc}! Ce zi preferi?"
+        assert get_message("SERVICE_CHANGE_ACK_TIME", "ro").format(service=svc) == f"Schimbăm la {svc}! La ce oră?"
+        assert get_message("SERVICE_CHANGE_ACK_GENERIC", "ro").format(service=svc) == f"Schimbăm la {svc}!"
+        assert get_message("SERVICE_CHANGE_ACK_GENERIC", "en").format(service=svc) == f"Switching to {svc}!"
+
+    @pytest.mark.unit
+    def test_day_weekday_mismatch(self):
+        rendered = get_message("DAY_WEEKDAY_MISMATCH", "ro").format(
+            day_number="27", weekday="vineri", available_days="LUNI 30 MARTIE, MARȚI 31 MARTIE",
+        )
+        assert rendered == (
+            "Data 27 nu corespunde zilei de vineri. "
+            "Avem disponibil: LUNI 30 MARTIE, MARȚI 31 MARTIE. Ce zi preferi?"
+        )
+        rendered_en = get_message("DAY_WEEKDAY_MISMATCH", "en").format(
+            day_number="27", weekday="Friday", available_days="MON 30 MARCH",
+        )
+        assert rendered_en == (
+            "Day 27 doesn't fall on a Friday. "
+            "Available days: MON 30 MARCH. Which would you prefer?"
+        )
+
+    @pytest.mark.unit
+    def test_appointment_create_exception_message(self):
+        assert get_message("APPOINTMENT_CREATE_EXCEPTION", "ro") == "Eroare la crearea programării. Te rog încearcă din nou."
+        assert get_message("APPOINTMENT_CREATE_EXCEPTION", "en") == "Error creating appointment. Please try again."
+
+    @pytest.mark.unit
+    def test_after_booking_default(self):
+        rendered_ro = get_message("AFTER_BOOKING_DEFAULT", "ro").format(
+            service="detartraj", day="LUNI 30 MARTIE", time="09:30", name="Ion Popescu",
+        )
+        assert rendered_ro == (
+            "✅ Gata, Ion Popescu! Te așteptăm pentru detartraj pe LUNI 30 MARTIE "
+            "la ora 09:30. Vei primi un email cu detaliile!"
+        )
+        rendered_en = get_message("AFTER_BOOKING_DEFAULT", "en").format(
+            service="cleaning", day="Monday 30 March", time="09:30", name="John",
+        )
+        assert rendered_en == (
+            "Appointment confirmed! See you for cleaning on Monday 30 March "
+            "at 09:30. You'll receive a confirmation email!"
+        )
+
+    @pytest.mark.unit
+    def test_invalid_email(self):
+        assert get_message("INVALID_EMAIL", "ro") == "Email invalid. Ce email ai?"
+        assert get_message("INVALID_EMAIL", "en") == "Invalid email. What's your email?"
+
+    @pytest.mark.unit
+    def test_appointment_service_failure_reasons_ro_en(self):
+        expected = {
+            "APPOINTMENT_MISSING_DATE_TIME": (
+                "Date sau oră lipsă. Vă rugăm completați toate datele.",
+                "Missing date or time. Please fill in all details.",
+            ),
+            "APPOINTMENT_INVALID_DATE_FORMAT": (
+                "Format de dată sau oră invalid.",
+                "Invalid date or time format.",
+            ),
+            "APPOINTMENT_DATE_IN_PAST": (
+                "Nu se pot face programări în trecut. Vă rugăm alegeți o dată viitoare.",
+                "Appointments cannot be made in the past. Please choose a future date.",
+            ),
+            "APPOINTMENT_SLOT_JUST_BOOKED": (
+                "Acest slot tocmai a fost rezervat. Vă rugăm alegeți altă oră.",
+                "This slot was just booked. Please choose another time.",
+            ),
+            "APPOINTMENT_SLOT_NO_LONGER_AVAILABLE": (
+                "Acest slot nu mai este disponibil. Vă rugăm alegeți altă oră.",
+                "This slot is no longer available. Please choose another time.",
+            ),
+            "APPOINTMENT_CREATION_ERROR_GENERIC": (
+                "Eroare la crearea programării. Vă rugăm încercați din nou.",
+                "Error creating appointment. Please try again.",
+            ),
+        }
+        for key, (ro, en) in expected.items():
+            assert get_message(key, "ro") == ro
+            assert get_message(key, "en") == en
+
+    @pytest.mark.unit
+    def test_openai_error_fallbacks(self):
+        assert get_message("OPENAI_API_ERROR", "ro") == "Îmi pare rău, am întâmpinat o problemă tehnică. Vă rog încercați din nou."
+        assert get_message("OPENAI_API_ERROR", "en") == "Sorry, we encountered a technical issue. Please try again."
+        assert get_message("OPENAI_GENERIC_ERROR", "ro") == "Eroare tehnică. Vă rugăm încercați din nou sau contactați-ne direct."
+        assert get_message("OPENAI_GENERIC_ERROR", "en") == "Technical error. Please try again or contact us directly."
+
+    @pytest.mark.unit
+    def test_appointment_service_actually_uses_messages_module(self):
+        """
+        Not just 'the key has the right text' — prove AppointmentService's
+        source calls get_message() rather than a re-inlined literal.
+        """
+        import inspect
+        from app.services import appointment_service as apt_mod
+        src = inspect.getsource(apt_mod)
+        assert "get_message(" in src
+        assert "Missing date or time" not in src  # the old literal is gone
+
+    @pytest.mark.unit
+    def test_generate_booking_message_actually_uses_messages_module(self):
+        import inspect
+        from app.services import ai_service as ai_mod
+        src = inspect.getsource(ai_mod.generate_booking_message)
+        assert "get_message(" in src
+        assert "Cum te cheamă" not in src  # not reintroduced as a re-inlined literal

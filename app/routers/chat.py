@@ -37,6 +37,7 @@ from app.services.ai_service import (
     find_service_in_message, _nearest_slot, _is_negation,
     generate_booking_message, _is_offtopic_collecting, find_matching_day,
 )
+from app.messages import get_message
 
 
 from app.utils.logger import get_logger, LogContext
@@ -98,13 +99,7 @@ async def chat(
         allowed, used, limit = await usage_svc.check_message_limit(client_id, client.message_limit)
         if not allowed:
             _lang = (client.widget_config or {}).get('language', 'ro')
-            _limit_msg = (
-                f"Your monthly limit of {limit} messages has been reached. "
-                f"Please contact the administrator for an upgrade."
-                if _lang == 'en' else
-                f"Limita de {limit} mesaje pe lună a fost atinsă. "
-                f"Contactați administratorul pentru upgrade."
-            )
+            _limit_msg = get_message("MESSAGE_LIMIT_EXCEEDED", _lang if _lang == 'en' else 'ro').format(limit=limit)
             return ChatResponse(
                 success=False,
                 message=_limit_msg,
@@ -143,11 +138,7 @@ async def chat(
                 booking_state = dict(DEFAULT_BOOKING_STATE)
                 phase = "idle"
                 logger.info("[booking] Aborted — reset to idle")
-                _abort_msg = (
-                    "Alright! If you'd like to make a new appointment, just let me know."
-                    if language == "en" else
-                    "Am înțeles! Dacă vrei o nouă programare, îmi poți spune oricând."
-                )
+                _abort_msg = get_message("CANCELLED_MID_FLOW", language if language == "en" else "ro")
                 _abort_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
                 await session_svc.save_messages(session_id, request.message, _abort_msg, booking_state=_abort_clean)
                 await usage_svc.increment_messages(client_id)
@@ -197,11 +188,7 @@ async def chat(
 
                 # DONE → block ALL messages (session ended, new booking requires new session)
                 if phase == "done":
-                    _done_msg = (
-                        "Your appointment has been registered! For a new booking, please start a new conversation. 😊"
-                        if language == "en" else
-                        "Programarea ta a fost înregistrată! Pentru o nouă programare te rog să începi o conversație nouă. 😊"
-                    )
+                    _done_msg = get_message("SESSION_ALREADY_DONE", language if language == "en" else "ro")
                     return ChatResponse(
                         success=True, message=_done_msg,
                         session_id=session_id, bot_name=client.bot_name
@@ -284,21 +271,14 @@ async def chat(
                             elif not booking_state.get("day"):       booking_state["awaiting_field"] = "day"
                             elif not booking_state.get("time"):      booking_state["awaiting_field"] = "time"
                             _nf = booking_state.get("awaiting_field")
-                            _ack_ro = {
-                                "name":  f"Schimbăm la {_new_svc}! Cum te cheamă?",
-                                "email": f"Schimbăm la {_new_svc}! Care este email-ul tău?",
-                                "day":   f"Schimbăm la {_new_svc}! Ce zi preferi?",
-                                "time":  f"Schimbăm la {_new_svc}! La ce oră?",
-                            }
-                            _ack_en = {
-                                "name":  f"Switching to {_new_svc}! What's your name?",
-                                "email": f"Switching to {_new_svc}! What's your email?",
-                                "day":   f"Switching to {_new_svc}! Which day do you prefer?",
-                                "time":  f"Switching to {_new_svc}! At what time?",
-                            }
-                            _svc_ack = (_ack_en if language == "en" else _ack_ro).get(
-                                _nf, f"{'Switching to' if language == 'en' else 'Schimbăm la'} {_new_svc}!"
-                            )
+                            _ack_lang = language if language == "en" else "ro"
+                            _ack_key = {
+                                "name": "SERVICE_CHANGE_ACK_NAME",
+                                "email": "SERVICE_CHANGE_ACK_EMAIL",
+                                "day": "SERVICE_CHANGE_ACK_DAY",
+                                "time": "SERVICE_CHANGE_ACK_TIME",
+                            }.get(_nf, "SERVICE_CHANGE_ACK_GENERIC")
+                            _svc_ack = get_message(_ack_key, _ack_lang).format(service=_new_svc)
                             _clean_state = {k: v for k, v in booking_state.items() if not k.startswith("_")}
                             await session_svc.save_messages(session_id, request.message, _svc_ack, booking_state=_clean_state)
                             await usage_svc.increment_messages(client_id)
@@ -358,16 +338,9 @@ async def chat(
                                 f"{d.get('day_name','').upper()} {d.get('day','')} {d.get('month','')}"
                                 for d in available_days[:5]
                             )
-                            if language == "en":
-                                _mm_msg = (
-                                    f"Day {_mm_num} doesn't fall on a {_mm_wd}. "
-                                    f"Available days: {_avail_str}. Which would you prefer?"
-                                )
-                            else:
-                                _mm_msg = (
-                                    f"Data {_mm_num} nu corespunde zilei de {_mm_wd}. "
-                                    f"Avem disponibil: {_avail_str}. Ce zi preferi?"
-                                )
+                            _mm_msg = get_message(
+                                "DAY_WEEKDAY_MISMATCH", language if language == "en" else "ro"
+                            ).format(day_number=_mm_num, weekday=_mm_wd, available_days=_avail_str)
                             _mm_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
                             await session_svc.save_messages(session_id, request.message, _mm_msg, booking_state=_mm_clean)
                             await usage_svc.increment_messages(client_id)
@@ -751,9 +724,7 @@ async def chat(
             except Exception as e:
                 logger.error(f"[SC-CONFIRM] EXCEPTION in create_appointment: {e}", exc_info=True)
                 _appointment = None
-                _apt_msg = ("Eroare la crearea programării. Te rog încearcă din nou."
-                            if language != "en" else
-                            "Error creating appointment. Please try again.")
+                _apt_msg = get_message("APPOINTMENT_CREATE_EXCEPTION", language if language == "en" else "ro")
             if _appointment:
                 _svc = booking_state.get("service", "")
                 _dn  = booking_state.get("day_name", "")
@@ -765,11 +736,9 @@ async def chat(
                 _widget = client.widget_config or {}
                 _conf_tmpl = _widget.get("confirmation_message", "")
                 if not _conf_tmpl:
-                    _conf_tmpl = (
-                        f"Appointment confirmed! See you for {_svc} on {_dn} at {_tv}. You'll receive a confirmation email!"
-                        if language == "en" else
-                        f"✅ Gata, {_nm}! Te așteptăm pentru {_svc} pe {_dn} la ora {_tv}. Vei primi un email cu detaliile!"
-                    )
+                    _conf_tmpl = get_message(
+                        "AFTER_BOOKING_DEFAULT", language if language == "en" else "ro"
+                    ).format(service=_svc, day=_dn, time=_tv, name=_nm)
                 else:
                     _conf_tmpl = (
                         _conf_tmpl
@@ -1111,7 +1080,7 @@ async def chat(
                 and booking_state.get("awaiting_field") == "email"
                 and "@" in msg
                 and not _EMAIL_RE.search(msg)):
-            _inv_email_msg = "Invalid email. What's your email?" if language == "en" else "Email invalid. Ce email ai?"
+            _inv_email_msg = get_message("INVALID_EMAIL", language if language == "en" else "ro")
             _inv_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
             await session_svc.save_messages(session_id, request.message, _inv_email_msg, booking_state=_inv_clean)
             await usage_svc.increment_messages(client_id)

@@ -2,11 +2,12 @@
 FlowzyAI v5.0 - Tests for 3-phase booking state machine helpers
 """
 import json
+import re
 import pytest
 from app.services.ai_service import (
     is_booking_intent, find_service_in_message, find_matching_day,
     extract_all_fields, _extract_time, _is_simple_affirmation, _is_abort,
-    AIService,
+    AIService, _build_schedule_summary, generate_booking_message,
 )
 from app.services.session_service import get_booking_state, DEFAULT_BOOKING_STATE
 
@@ -624,7 +625,6 @@ class TestBugFix2AvailableDaysInInstruction:
         assert "30 martie" not in instr
 
     @pytest.mark.unit
-    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); _build_booking_instruction() has no day-slot listing yet.")
     def test_no_days_block_when_day_already_set(self):
         """When day is already known, available-days block is NOT shown."""
         ai = AIService()
@@ -643,7 +643,6 @@ class TestBugFix2AvailableDaysInInstruction:
         assert "09:00" in instr  # slots for luni 30 martie are shown
 
     @pytest.mark.unit
-    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); the anti-invention instruction does not exist yet.")
     def test_no_invent_instruction_present_ro(self):
         """RO: anti-invention instruction is always present in collecting phase."""
         ai = AIService()
@@ -660,7 +659,6 @@ class TestBugFix2AvailableDaysInInstruction:
         assert "NU inventa" in instr
 
     @pytest.mark.unit
-    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); the anti-invention instruction does not exist yet.")
     def test_no_invent_instruction_present_en(self):
         """EN: anti-invention instruction is always present in collecting phase."""
         ai = AIService()
@@ -677,7 +675,6 @@ class TestBugFix2AvailableDaysInInstruction:
         assert "Do NOT invent" in instr
 
     @pytest.mark.unit
-    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); slot listing for the selected day is not implemented yet.")
     def test_all_slots_listed_for_selected_day(self):
         """All available slots for the selected day appear in instruction."""
         ai = AIService()
@@ -710,7 +707,6 @@ class TestOneFieldAtATime:
         return base
 
     @pytest.mark.unit
-    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); _build_booking_instruction() has no per-field granularity yet.")
     def test_service_missing_asks_only_service_ro(self):
         """When service=None → ask ONLY service, nothing else."""
         ai = AIService()
@@ -726,7 +722,6 @@ class TestOneFieldAtATime:
         assert "PASUL URMĂTOR: Întreabă-l ce zi" not in instr
 
     @pytest.mark.unit
-    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); _build_booking_instruction() has no per-field granularity yet.")
     def test_name_missing_asks_only_name_ro(self):
         """When service set but name=None → ask ONLY name."""
         ai = AIService()
@@ -740,7 +735,6 @@ class TestOneFieldAtATime:
         assert "zi" not in step_line.lower() and "email" not in step_line.lower()
 
     @pytest.mark.unit
-    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); _build_booking_instruction() has no per-field granularity yet.")
     def test_email_missing_asks_only_email_ro(self):
         """When service+name set but email=None → ask ONLY email."""
         ai = AIService()
@@ -753,7 +747,6 @@ class TestOneFieldAtATime:
         assert "zi" not in step_line.lower()
 
     @pytest.mark.unit
-    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); _build_booking_instruction() has no per-field granularity yet.")
     def test_day_missing_asks_only_day_not_time_ro(self):
         """When service+name+email set but day=None → ask ONLY day, NO time, NO listing of days."""
         ai = AIService()
@@ -770,7 +763,6 @@ class TestOneFieldAtATime:
         assert "PASUL URMĂTOR: Spune EXACT: «La ce oră" not in instr
 
     @pytest.mark.unit
-    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); _build_booking_instruction() has no per-field granularity yet.")
     def test_time_missing_asks_only_time_shows_slots_ro(self):
         """When all fields set except time → ask ONLY time, show slots for that day."""
         ai = AIService()
@@ -791,7 +783,6 @@ class TestOneFieldAtATime:
         assert "Prezintă-i aceste zile disponibile" not in instr
 
     @pytest.mark.unit
-    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); the 'one field per message' rule text does not exist yet.")
     def test_one_field_per_message_instruction_present_ro(self):
         """'UN câmp per mesaj' rule is present in instruction."""
         ai = AIService()
@@ -802,7 +793,6 @@ class TestOneFieldAtATime:
         assert "UN câmp per mesaj" in instr or "câte UN câmp" in instr
 
     @pytest.mark.unit
-    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); _build_booking_instruction() has no per-field granularity yet.")
     def test_day_missing_asks_only_day_not_time_en(self):
         """EN: day=None → ask ONLY day, NOT time."""
         ai = AIService()
@@ -817,7 +807,6 @@ class TestOneFieldAtATime:
         assert "time" not in instr.lower() or "day" in instr.lower()  # not asking for time
 
     @pytest.mark.unit
-    @pytest.mark.xfail(strict=True, reason="T0.6 will write the per-field booking instruction text (BACKEND-ROADMAP.md T0.6); _build_booking_instruction() has no per-field granularity yet.")
     def test_name_missing_asks_only_name_en(self):
         """EN: service set, name=None → ask ONLY name."""
         ai = AIService()
@@ -827,6 +816,108 @@ class TestOneFieldAtATime:
         )
         assert "NEXT STEP" in instr and "name" in instr.lower()
         assert "email" not in instr.lower() or "name" in instr.lower()
+
+
+class TestT06AntiInvention:
+    """T0.6: the bot must never state a time absent from day_slots, or a
+    working day the client's schedule does not list."""
+
+    def _state(self, **kwargs):
+        base = {
+            "phase": "collecting",
+            "service": None, "name": None, "email": None,
+            "day": None, "day_name": None, "time": None,
+        }
+        base.update(kwargs)
+        return base
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("is_english", [False, True])
+    def test_no_time_invented_outside_day_slots(self, is_english):
+        """Every HH:MM token in the instruction must be one of the selected day's slots."""
+        ai = AIService()
+        for day in SAMPLE_DAYS:
+            state = self._state(
+                service="detartraj", name="Ion", email="ion@x.com",
+                day=day["date"], day_name=day["day_name"],
+            )
+            instr = ai._build_booking_instruction(
+                state, is_english=is_english,
+                confirmation_message="ok", available_days=SAMPLE_DAYS,
+            )
+            found_times = re.findall(r'\b(?:[01]\d|2[0-3]):[0-5]\d\b', instr)
+            for t in found_times:
+                assert t in day["slots"], (
+                    f"instruction stated {t!r}, not in day_slots {day['slots']!r}: {instr!r}"
+                )
+
+    @pytest.mark.unit
+    def test_schedule_summary_omits_closed_days_and_matches_example(self):
+        """Consecutive same-hours days collapse into a range; closed days never appear."""
+        schedule = {
+            "monday": {"open": "09:00", "close": "19:00"},
+            "tuesday": {"open": "09:00", "close": "19:00"},
+            "wednesday": {"open": "09:00", "close": "19:00"},
+            "thursday": {"open": "09:00", "close": "19:00"},
+            "friday": {"open": "09:00", "close": "17:00"},
+            "saturday": {"open": "10:00", "close": "14:00"},
+            "sunday": None,
+        }
+        summary_ro = _build_schedule_summary(schedule, is_english=False)
+        assert summary_ro == "de luni până joi 09:00-19:00, vineri 09:00-17:00, sâmbăta 10:00-14:00"
+        assert "duminic" not in summary_ro.lower()
+
+        summary_en = _build_schedule_summary(schedule, is_english=True)
+        assert "Sunday" not in summary_en
+        assert summary_en == "Monday to Thursday 09:00-19:00, Friday 09:00-17:00, Saturday 10:00-14:00"
+
+    @pytest.mark.unit
+    def test_day_instruction_never_names_a_closed_day(self):
+        """The day-step instruction, when it includes hours, must not mention Sunday (closed)."""
+        ai = AIService()
+        schedule = {
+            "monday": {"open": "09:00", "close": "19:00"},
+            "tuesday": {"open": "09:00", "close": "19:00"},
+            "wednesday": {"open": "09:00", "close": "19:00"},
+            "thursday": {"open": "09:00", "close": "19:00"},
+            "friday": {"open": "09:00", "close": "17:00"},
+            "saturday": {"open": "10:00", "close": "14:00"},
+            "sunday": None,
+        }
+        state = self._state(service="detartraj", name="Ion", email="ion@x.com")
+        instr = ai._build_booking_instruction(
+            state, is_english=False, confirmation_message="ok", schedule=schedule,
+        )
+        assert "duminic" not in instr.lower()
+
+    @pytest.mark.unit
+    def test_time_invention_checker_catches_a_planted_bad_time(self):
+        """
+        Negative control for test_no_time_invented_outside_day_slots: plant an
+        invented time next to a real one and prove the extraction+membership
+        check actually flags it, rather than trivially passing on any input.
+        """
+        fake_instruction = (
+            "PASUL URMĂTOR: Spune EXACT: «Luni am liber la 09:00 și 10:15. "
+            "La ce oră vă așteptăm?»"
+        )
+        day_slots = ["09:00", "09:30", "10:00"]
+        found_times = re.findall(r'\b(?:[01]\d|2[0-3]):[0-5]\d\b', fake_instruction)
+        assert found_times == ["09:00", "10:15"]
+        invented = [t for t in found_times if t not in day_slots]
+        assert invented == ["10:15"], "checker failed to flag the planted invented time"
+
+    @pytest.mark.unit
+    def test_schedule_summary_checker_catches_a_planted_closed_day(self):
+        """
+        Negative control for test_schedule_summary_omits_closed_days_and_matches_example:
+        plant a closed day (Sunday) into a summary and prove the assertion used
+        by the real test actually fails on it, rather than trivially passing.
+        """
+        fake_summary_with_bug = "de luni până joi 09:00-19:00, duminică 10:00-12:00"
+        assert "duminic" in fake_summary_with_bug.lower()  # sanity: the planted bug is really there
+        with pytest.raises(AssertionError):
+            assert "duminic" not in fake_summary_with_bug.lower()
 
 
 class TestFriendlyToneNonFormal:
@@ -930,3 +1021,170 @@ class TestBugFix3ToneInstruction:
         prompt = ai.build_system_prompt(client)
         first_line = prompt.strip().split("\n")[0]
         assert "TONE:" in first_line
+
+
+class TestT06bGenerateBookingMessage:
+    """
+    T0.6b: generate_booking_message() is what a real customer actually reads
+    (chat.py's SC4 short-circuit calls it directly, zero GPT). These tests
+    lock in the business owner's approved wording so a revert to the old
+    informal placeholders ("Cum te cheamă?", "Ce email ai?") fails loudly.
+    """
+
+    def _state(self, **kwargs):
+        base = dict(DEFAULT_BOOKING_STATE)
+        base.update(kwargs)
+        return base
+
+    _SCHEDULE = {
+        "monday": {"open": "09:00", "close": "19:00"},
+        "tuesday": {"open": "09:00", "close": "19:00"},
+        "wednesday": {"open": "09:00", "close": "19:00"},
+        "thursday": {"open": "09:00", "close": "19:00"},
+        "friday": {"open": "09:00", "close": "17:00"},
+        "saturday": {"open": "10:00", "close": "14:00"},
+        "sunday": None,
+    }
+
+    @pytest.mark.unit
+    def test_service_ask_ro(self):
+        msg = generate_booking_message(
+            self._state(phase="collecting"), "ro", service_list=["detartraj", "albire"],
+        )
+        assert msg == "Pentru ce serviciu doriți programare? Avem: detartraj, albire."
+
+    @pytest.mark.unit
+    def test_service_ask_en(self):
+        msg = generate_booking_message(
+            self._state(phase="collecting"), "en", service_list=["cleaning", "whitening"],
+        )
+        assert msg == "What service would you like to book? We offer: cleaning, whitening."
+
+    @pytest.mark.unit
+    def test_name_ask_ro(self):
+        msg = generate_booking_message(
+            self._state(phase="collecting", service="detartraj"), "ro",
+        )
+        assert msg == "Mulțumesc. Pentru detartraj, cum vă numiți?"
+
+    @pytest.mark.unit
+    def test_name_ask_en(self):
+        msg = generate_booking_message(
+            self._state(phase="collecting", service="cleaning"), "en",
+        )
+        assert msg == "Thank you. For cleaning, what is your name?"
+
+    @pytest.mark.unit
+    def test_email_ask_ro(self):
+        msg = generate_booking_message(
+            self._state(phase="collecting", service="detartraj", name="Ion"), "ro",
+        )
+        assert msg == "Pe ce adresă de email să trimit confirmarea?"
+
+    @pytest.mark.unit
+    def test_email_ask_en(self):
+        msg = generate_booking_message(
+            self._state(phase="collecting", service="cleaning", name="John"), "en",
+        )
+        assert msg == "What email address should I send the confirmation to?"
+
+    @pytest.mark.unit
+    def test_day_ask_ro_with_schedule(self):
+        state = self._state(phase="collecting", service="detartraj", name="Ion", email="ion@x.com")
+        msg = generate_booking_message(state, "ro", schedule=self._SCHEDULE)
+        assert msg == (
+            "Lucrăm de luni până joi 09:00-19:00, vineri 09:00-17:00, "
+            "sâmbăta 10:00-14:00. În ce zi doriți programarea?"
+        )
+
+    @pytest.mark.unit
+    def test_day_ask_en_with_schedule(self):
+        """demo_professional works Saturdays — the summary must include it, never hardcode Mon-Fri."""
+        state = self._state(phase="collecting", service="cleaning", name="John", email="j@x.com")
+        msg = generate_booking_message(state, "en", schedule=self._SCHEDULE)
+        assert msg == (
+            "We are open Monday to Thursday 09:00-19:00, Friday 09:00-17:00, "
+            "Saturday 10:00-14:00. What day would you like?"
+        )
+        assert "Sunday" not in msg
+
+    @pytest.mark.unit
+    def test_day_ask_never_lists_specific_dates(self):
+        """User chooses freely — must never invent/list specific calendar dates."""
+        state = self._state(phase="collecting", service="detartraj", name="Ion", email="ion@x.com")
+        msg = generate_booking_message(state, "ro", available_days=SAMPLE_DAYS)
+        assert "30 martie" not in msg
+
+    @pytest.mark.unit
+    def test_time_ask_ro_shows_real_slots(self):
+        state = self._state(
+            phase="collecting", service="detartraj", name="Ion", email="ion@x.com",
+            day="2026-03-30", day_name="LUNI 30 MARTIE",
+        )
+        msg = generate_booking_message(state, "ro", available_days=SAMPLE_DAYS)
+        assert msg == "Luni, 30 martie am liber la 09:00, 09:30 și 10:00. La ce oră vă așteptăm?"
+
+    @pytest.mark.unit
+    def test_time_ask_en_shows_real_slots(self):
+        state = self._state(
+            phase="collecting", service="cleaning", name="John", email="j@x.com",
+            day="2026-03-30", day_name="LUNI 30 MARTIE",
+        )
+        msg = generate_booking_message(state, "en", available_days=SAMPLE_DAYS)
+        assert msg == "On Monday 30 March I have 09:00, 09:30 and 10:00 available. What time works for you?"
+
+    @pytest.mark.unit
+    def test_final_confirmation_ro(self):
+        state = self._state(
+            phase="scheduling", service="detartraj", name="Ion", email="ion@x.com",
+            day="2026-03-30", day_name="LUNI 30 MARTIE", time="09:30",
+        )
+        msg = generate_booking_message(state, "ro", available_days=SAMPLE_DAYS)
+        assert msg == "Vă rezerv detartraj luni, 30 martie la 09:30, pe numele Ion. Confirm?"
+
+    @pytest.mark.unit
+    def test_final_confirmation_en(self):
+        state = self._state(
+            phase="scheduling", service="cleaning", name="John", email="j@x.com",
+            day="2026-03-30", day_name="LUNI 30 MARTIE", time="09:30",
+        )
+        msg = generate_booking_message(state, "en", available_days=SAMPLE_DAYS)
+        assert msg == "I will book cleaning on Monday 30 March at 09:30, under John. Shall I confirm?"
+
+    @pytest.mark.unit
+    def test_old_informal_placeholders_are_gone(self):
+        """The old informal placeholder wording must not survive anywhere it used to appear."""
+        ro_name_msg = generate_booking_message(
+            self._state(phase="collecting", service="detartraj"), "ro",
+        )
+        assert "Cum te cheamă" not in ro_name_msg
+        ro_email_msg = generate_booking_message(
+            self._state(phase="collecting", service="detartraj", name="Ion"), "ro",
+        )
+        assert "Ce email ai" not in ro_email_msg
+        ro_service_msg = generate_booking_message(self._state(phase="collecting"), "ro")
+        assert "Ce serviciu vrei" not in ro_service_msg
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize("is_english", [False, True])
+    def test_no_time_invented_outside_day_slots(self, is_english):
+        """
+        Negative control mirroring TestT06AntiInvention, applied to the
+        customer-facing function: every HH:MM token emitted must be one of
+        the selected day's real slots.
+        """
+        for day in SAMPLE_DAYS:
+            state = self._state(
+                phase="collecting", service="detartraj", name="Ion", email="ion@x.com",
+                day=day["date"],
+                day_name=f"{day['day_name'].upper()} {day['day']} {day['month'].upper()}",
+            )
+            msg = generate_booking_message(
+                state, "en" if is_english else "ro", available_days=SAMPLE_DAYS,
+            )
+            found_times = re.findall(r'\b(?:[01]\d|2[0-3]):[0-5]\d\b', msg)
+            for t in found_times:
+                assert t in day["slots"], (
+                    f"generate_booking_message stated {t!r}, not in day_slots "
+                    f"{day['slots']!r}: {msg!r}"
+                )

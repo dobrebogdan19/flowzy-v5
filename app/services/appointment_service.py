@@ -14,6 +14,7 @@ from app.services.calendar_service import get_calendar_service, invalidate_slots
 from app.services.email_service import get_email_service
 from app.services.usage_service import UsageService
 from app.services.session_service import SessionService
+from app.messages import get_message
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -33,15 +34,15 @@ class AppointmentService:
             date_str = appointment_data.get('date', '')
             time_str = appointment_data.get('time', '')
             if not date_str or not time_str:
-                return (None, "Missing date or time. Please fill in all details." if _en else "Date sau oră lipsă. Vă rugăm completați toate datele.")
+                return (None, get_message("APPOINTMENT_MISSING_DATE_TIME", "en" if _en else "ro"))
             try:
                 apt_date = datetime.strptime(date_str, '%Y-%m-%d').date()
                 apt_time = datetime.strptime(time_str, '%H:%M').time()
             except ValueError:
-                return (None, "Invalid date or time format." if _en else "Format de dată sau oră invalid.")
+                return (None, get_message("APPOINTMENT_INVALID_DATE_FORMAT", "en" if _en else "ro"))
 
             if apt_date < date.today():
-                return (None, "Appointments cannot be made in the past. Please choose a future date." if _en else "Nu se pot face programări în trecut. Vă rugăm alegeți o dată viitoare.")
+                return (None, get_message("APPOINTMENT_DATE_IN_PAST", "en" if _en else "ro"))
 
             from app.config import get_settings
             settings = get_settings()
@@ -57,7 +58,7 @@ class AppointmentService:
             existing = result.scalar_one_or_none()
             if existing:
                 invalidate_slots_cache(client_id)
-                return (None, "This slot was just booked. Please choose another time." if _en else "Acest slot tocmai a fost rezervat. Vă rugăm alegeți altă oră.")
+                return (None, get_message("APPOINTMENT_SLOT_JUST_BOOKED", "en" if _en else "ro"))
 
             # Duration: use explicit value from appointment_data if provided (e.g. 60 for all),
             # otherwise fall back to per-service config then global slot_duration_minutes.
@@ -75,7 +76,7 @@ class AppointmentService:
                 )
                 if not is_available:
                     invalidate_slots_cache(client_id)
-                    return (None, "This slot is no longer available. Please choose another time." if _en else "Acest slot nu mai este disponibil. Vă rugăm alegeți altă oră.")
+                    return (None, get_message("APPOINTMENT_SLOT_NO_LONGER_AVAILABLE", "en" if _en else "ro"))
 
             appointment = Appointment(
                 appointment_id=Appointment.generate_id(),
@@ -132,7 +133,7 @@ class AppointmentService:
             return (appointment, "Appointment confirmed!" if _en else "Programare confirmată cu succes!")
         except Exception as e:
             logger.error(f"❌ [{client_id}] Error creating appointment: {e}")
-            return (None, "Error creating appointment. Please try again." if _en else "Eroare la crearea programării. Vă rugăm încercați din nou.")
+            return (None, get_message("APPOINTMENT_CREATION_ERROR_GENERIC", "en" if _en else "ro"))
 
     async def get_appointment(self, appointment_id: str) -> Optional[Appointment]:
         result = await self.db.execute(

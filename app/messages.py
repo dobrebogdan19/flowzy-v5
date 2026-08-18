@@ -1,0 +1,237 @@
+"""
+FlowzyAI v5.0 - Customer-facing message templates (T0.6c)
+
+Single source of truth for strings a customer can read in a chat reply.
+Each key maps to {"ro": "...", "en": "..."}. Templates may contain
+str.format()-style {placeholders}; callers are responsible for filling
+them — this module only stores and looks up text, it does not render it.
+
+This module does NOT yet cover every customer-facing string in the repo.
+See docs/BACKEND-STATE.md's Session 9 (T0.6c) log entry for the full
+Phase 1 inventory and exactly which sites were moved here versus left in
+place. In particular:
+  - Several existing call sites still build near-duplicate text inline
+    (e.g. four different "time taken" wordings, seven hand-rolled
+    "what time on {day}" constructions, five "Cum te cheamă?" literals).
+    Unifying those is T0.6d's job — a wording decision, not a mechanical
+    move — so they were left untouched. Two of this module's keys
+    (TIME_REQUESTED_TAKEN, FINAL_CONFIRMATION) exist for T0.6d to wire up
+    but are not called from anywhere yet.
+  - A handful of sites are unreachable dead code (downstream of a GPT
+    call that structurally cannot happen while phase is
+    collecting/scheduling — see Session 7 and Session 9's Findings) and
+    were deliberately left as literals rather than moved here.
+
+Key naming: SCREAMING_SNAKE_CASE, grouped by where the message is used.
+"""
+
+from typing import Dict
+
+MESSAGES: Dict[str, Dict[str, str]] = {
+
+    # ── Booking flow: per-field asks (T0.6/T0.6b approved wording).
+    #    Live via app/services/ai_service.py::generate_booking_message(). ──
+
+    "ASK_SERVICE": {
+        "ro": "Pentru ce serviciu doriți programare? Avem: {services}.",
+        "en": "What service would you like to book? We offer: {services}.",
+    },
+    "ASK_SERVICE_NO_LIST": {
+        "ro": "Pentru ce serviciu doriți programare?",
+        "en": "What service would you like to book?",
+    },
+    "ASK_NAME": {
+        "ro": "Mulțumesc. Pentru {service}, cum vă numiți?",
+        "en": "Thank you. For {service}, what is your name?",
+    },
+    "ASK_EMAIL": {
+        "ro": "Pe ce adresă de email să trimit confirmarea?",
+        "en": "What email address should I send the confirmation to?",
+    },
+    "ASK_DAY_WITH_SCHEDULE": {
+        "ro": "Lucrăm {schedule_summary}. În ce zi doriți programarea?",
+        "en": "We are open {schedule_summary}. What day would you like?",
+    },
+    "ASK_DAY_NO_SCHEDULE": {
+        "ro": "În ce zi doriți programarea?",
+        "en": "What day would you like?",
+    },
+    "ASK_TIME_WITH_SLOTS": {
+        "ro": "{day} am liber {times}. La ce oră vă așteptăm?",
+        "en": "On {day} I have {times} available. What time works for you?",
+    },
+    "ASK_TIME_NO_SLOTS": {
+        "ro": "La ce oră vrei pe {day}?",
+        "en": "What time would you like on {day}?",
+    },
+
+    # ── Booking flow: other approved messages, LIVE at exactly one site. ──
+
+    "INVALID_EMAIL": {
+        "ro": "Email invalid. Ce email ai?",
+        "en": "Invalid email. What's your email?",
+    },
+    "CANCELLED_MID_FLOW": {
+        "ro": "Am înțeles! Dacă vrei o nouă programare, îmi poți spune oricând.",
+        "en": "Alright! If you'd like to make a new appointment, just let me know.",
+    },
+    "AFTER_BOOKING_DEFAULT": {
+        "ro": "✅ Gata, {name}! Te așteptăm pentru {service} pe {day} la ora {time}. Vei primi un email cu detaliile!",
+        "en": "Appointment confirmed! See you for {service} on {day} at {time}. You'll receive a confirmation email!",
+    },
+
+    # ── Booking flow: session/limit/error messages. ──
+
+    "MESSAGE_LIMIT_EXCEEDED": {
+        "ro": "Limita de {limit} mesaje pe lună a fost atinsă. Contactați administratorul pentru upgrade.",
+        "en": "Your monthly limit of {limit} messages has been reached. Please contact the administrator for an upgrade.",
+    },
+    "SESSION_ALREADY_DONE": {
+        "ro": "Programarea ta a fost înregistrată! Pentru o nouă programare te rog să începi o conversație nouă. 😊",
+        "en": "Your appointment has been registered! For a new booking, please start a new conversation. 😊",
+    },
+    "APPOINTMENT_CREATE_EXCEPTION": {
+        "ro": "Eroare la crearea programării. Te rog încearcă din nou.",
+        "en": "Error creating appointment. Please try again.",
+    },
+
+    # ── Booking flow: service-change mid-flow acknowledgment. No approved
+    #    equivalent — the wording table never covered this scenario. ──
+
+    "SERVICE_CHANGE_ACK_NAME": {
+        "ro": "Schimbăm la {service}! Cum te cheamă?",
+        "en": "Switching to {service}! What's your name?",
+    },
+    "SERVICE_CHANGE_ACK_EMAIL": {
+        "ro": "Schimbăm la {service}! Care este email-ul tău?",
+        "en": "Switching to {service}! What's your email?",
+    },
+    "SERVICE_CHANGE_ACK_DAY": {
+        "ro": "Schimbăm la {service}! Ce zi preferi?",
+        "en": "Switching to {service}! Which day do you prefer?",
+    },
+    "SERVICE_CHANGE_ACK_TIME": {
+        "ro": "Schimbăm la {service}! La ce oră?",
+        "en": "Switching to {service}! At what time?",
+    },
+    "SERVICE_CHANGE_ACK_GENERIC": {
+        "ro": "Schimbăm la {service}!",
+        "en": "Switching to {service}!",
+    },
+
+    # ── Booking flow: day+weekday mismatch ("27 vineri" but 27 isn't a
+    #    Friday). No approved equivalent. ──
+
+    "DAY_WEEKDAY_MISMATCH": {
+        "ro": "Data {day_number} nu corespunde zilei de {weekday}. Avem disponibil: {available_days}. Ce zi preferi?",
+        "en": "Day {day_number} doesn't fall on a {weekday}. Available days: {available_days}. Which would you prefer?",
+    },
+
+    # ── Appointment creation failure reasons (app/services/appointment_service.py). ──
+
+    "APPOINTMENT_MISSING_DATE_TIME": {
+        "ro": "Date sau oră lipsă. Vă rugăm completați toate datele.",
+        "en": "Missing date or time. Please fill in all details.",
+    },
+    "APPOINTMENT_INVALID_DATE_FORMAT": {
+        "ro": "Format de dată sau oră invalid.",
+        "en": "Invalid date or time format.",
+    },
+    "APPOINTMENT_DATE_IN_PAST": {
+        "ro": "Nu se pot face programări în trecut. Vă rugăm alegeți o dată viitoare.",
+        "en": "Appointments cannot be made in the past. Please choose a future date.",
+    },
+    "APPOINTMENT_SLOT_JUST_BOOKED": {
+        "ro": "Acest slot tocmai a fost rezervat. Vă rugăm alegeți altă oră.",
+        "en": "This slot was just booked. Please choose another time.",
+    },
+    "APPOINTMENT_SLOT_NO_LONGER_AVAILABLE": {
+        "ro": "Acest slot nu mai este disponibil. Vă rugăm alegeți altă oră.",
+        "en": "This slot is no longer available. Please choose another time.",
+    },
+    "APPOINTMENT_CREATION_ERROR_GENERIC": {
+        "ro": "Eroare la crearea programării. Vă rugăm încercați din nou.",
+        "en": "Error creating appointment. Please try again.",
+    },
+
+    # ── OpenAI call failure fallbacks (app/services/ai_service.py::AIService.chat()).
+    #    Reachable for Starter-plan clients (no booking state machine at all)
+    #    and for Professional clients during genuine idle-phase chat. ──
+
+    "OPENAI_API_ERROR": {
+        "ro": "Îmi pare rău, am întâmpinat o problemă tehnică. Vă rog încercați din nou.",
+        "en": "Sorry, we encountered a technical issue. Please try again.",
+    },
+    "OPENAI_GENERIC_ERROR": {
+        "ro": "Eroare tehnică. Vă rugăm încercați din nou sau contactați-ne direct.",
+        "en": "Technical error. Please try again or contact us directly.",
+    },
+
+    # ── Approved messages with NO call site anywhere in the code today.
+    #    Added unused per T0.6c's instructions — nothing currently renders
+    #    this text; see BACKEND-STATE.md Session 9 Findings for what
+    #    partially-overlapping-but-differently-worded code exists instead. ──
+
+    "DAY_REQUESTED_FULL": {
+        "ro": "{day} este ocupat. Cea mai apropiată zi liberă este {next_day}, de la {first_slot}. Vă convine?",
+        "en": "{day} is fully booked. The next available day is {next_day}, from {first_slot}. Does that work?",
+    },
+    "DAY_OUTSIDE_WORKING_HOURS": {
+        "ro": "{day} nu lucrăm. Prima zi disponibilă este {next_day}. Vă convine?",
+        "en": "We are closed on {day}. The first available day is {next_day}. Does that work?",
+    },
+    "DAY_IN_THE_PAST": {
+        "ro": "Ziua aceea a trecut deja. Cea mai apropiată disponibilitate este {next_day}. Vă convine?",
+        "en": "That day has already passed. The nearest availability is {next_day}. Does that work?",
+    },
+    "DAY_NOT_UNDERSTOOD": {
+        "ro": "Nu am înțeles ziua. Îmi puteți spune data sau ziua săptămânii?",
+        "en": "I did not catch the day. Could you give me the date or the weekday?",
+    },
+    "EMAIL_CHANGED_MID_FLOW": {
+        "ro": "Am notat noul email: {email}.",
+        "en": "Noted, new email: {email}.",
+    },
+
+    # ── Added for T0.6d, deliberately NOT wired to any call site yet.
+    #    Several existing chat.py sites duplicate these scenarios with
+    #    divergent wording; T0.6d decides which text wins and rewires
+    #    them. See BACKEND-STATE.md Session 9 Findings for the full list
+    #    of divergent sites and which of this module's keys each one
+    #    should eventually converge on. ──
+
+    "TIME_REQUESTED_TAKEN": {
+        "ro": "{time} este ocupat. Cel mai apropiat liber este {nearest}. Vă convine?",
+        "en": "{time} is taken. The nearest available is {nearest}. Does that work?",
+    },
+    "FINAL_CONFIRMATION": {
+        "ro": "Vă rezerv {service} {day} la {time}, pe numele {name}. Confirm?",
+        "en": "I will book {service} on {day} at {time}, under {name}. Shall I confirm?",
+    },
+}
+
+
+class MessageKeyError(KeyError):
+    """Raised when a message key does not exist in MESSAGES."""
+
+
+class MessageLanguageError(KeyError):
+    """Raised when a message key exists but has no entry for the requested language."""
+
+
+def get_message(key: str, language: str) -> str:
+    """
+    Look up a message template by key and language.
+
+    Fails loudly — a typo'd key or an unsupported language raises
+    immediately, rather than silently returning "" and shipping a blank
+    reply to a customer.
+    """
+    if key not in MESSAGES:
+        raise MessageKeyError(f"Unknown message key: {key!r}")
+    entry = MESSAGES[key]
+    if language not in entry:
+        raise MessageLanguageError(
+            f"No {language!r} text for message key {key!r} (has: {sorted(entry.keys())})"
+        )
+    return entry[language]

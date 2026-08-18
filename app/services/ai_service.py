@@ -15,6 +15,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_excep
 
 from app.models import Client
 from app.config import get_settings
+from app.messages import get_message
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -581,6 +582,38 @@ def extract_single_field(
     return None
 
 
+def _day_phrase_from_state(
+    booking_state: dict,
+    available_days: Optional[List[dict]],
+    is_english: bool,
+    capitalize: bool = True,
+) -> str:
+    """
+    Build a clean day phrase ("Luni, 30 martie" / "Monday 30 March") for
+    customer-facing text. booking_state["day_name"] is stored fully
+    upper-cased by chat.py (e.g. "LUNI 30 MARTIE") for internal matching —
+    never render that directly. Prefer a fresh lookup in available_days for
+    clean casing and separate day/month fields; fall back to a best-effort
+    capitalization of booking_state's own value if no match is found.
+    """
+    day = booking_state.get("day")
+    entry = next((d for d in (available_days or []) if d.get("date") == day), None)
+    if entry:
+        day_name = (entry.get("day_name") or "").lower()
+        day_num = entry.get("day", "")
+        month = entry.get("month", "") or ""
+        if is_english:
+            eng_day = _RO_TO_EN_WEEKDAY.get(day_name, day_name.capitalize())
+            eng_month = _RO_TO_EN_MONTH.get(month.lower(), month)
+            return f"{eng_day} {day_num} {eng_month}".strip()
+        ro_day = day_name.capitalize() if capitalize else day_name
+        return f"{ro_day}, {day_num} {month}".strip()
+    raw = (booking_state.get("day_name") or "").strip()
+    if not raw:
+        return raw
+    return raw.capitalize() if capitalize else raw.lower()
+
+
 def generate_booking_message(
     booking_state: dict,
     language: str = "ro",
@@ -591,6 +624,10 @@ def generate_booking_message(
     """
     Generate the next Python-controlled booking question or confirmation.
     Python always generates booking messages — GPT is never called for this.
+    Wording approved by the business owner (T0.6b) — do not paraphrase.
+    Reuses T0.6's _build_schedule_summary()/_format_times() so the
+    anti-invention guarantees (never state a slot outside day_slots, never
+    name a day the client doesn't work) hold here too.
 
     Args:
         booking_state: current FSM state dict
@@ -603,96 +640,49 @@ def generate_booking_message(
 
     if phase == "scheduling":
         svc = booking_state.get("service", "")
-        day_name = booking_state.get("day_name", "")
         time_val = booking_state.get("time", "")
         name = booking_state.get("name", "")
-        email = booking_state.get("email", "")
+        day_phrase = _day_phrase_from_state(booking_state, available_days, en, capitalize=False)
         if en:
-            return (
-                f"Perfect! To confirm: {svc} on {day_name} at {time_val} "
-                f"for {name} ({email}). Is everything correct?"
-            )
-        return (
-            f"Să confirm: {svc} pe {day_name} la {time_val} "
-            f"pentru {name} ({email}). Este totul corect?"
-        )
+            return f"I will book {svc} on {day_phrase} at {time_val}, under {name}. Shall I confirm?"
+        return f"Vă rezerv {svc} {day_phrase} la {time_val}, pe numele {name}. Confirm?"
 
     if phase != "collecting":
         return ""
 
+    _lang = "en" if en else "ro"
+
     if not booking_state.get("service"):
-        if service_list:
-            svc_str = ", ".join(service_list[:6])
-            if en:
-                return f"What service would you like to book? We offer: {svc_str}."
-            return f"Ce serviciu vrei să programezi? Avem: {svc_str}."
-        return "What service would you like to book?" if en else "Ce serviciu vrei să programezi?"
+        svc_str = ", ".join(service_list[:6]) if service_list else ""
+        if svc_str:
+            return get_message("ASK_SERVICE", _lang).format(services=svc_str)
+        return get_message("ASK_SERVICE_NO_LIST", _lang)
 
     if not booking_state.get("name"):
-        return "What's your name?" if en else "Cum te cheamă?"
+        svc = booking_state.get("service", "")
+        return get_message("ASK_NAME", _lang).format(service=svc)
 
     if not booking_state.get("email"):
-        return "What's your email?" if en else "Ce email ai?"
+        return get_message("ASK_EMAIL", _lang)
 
     if not booking_state.get("day"):
-        # Build schedule string from client.schedule if provided
-        _sched_str = ""
-        if schedule:
-            _RO_MAP = [("monday","Luni"),("tuesday","Marți"),("wednesday","Miercuri"),
-                       ("thursday","Joi"),("friday","Vineri"),("saturday","Sâmbătă"),("sunday","Duminică")]
-            _EN_MAP = [("monday","Mon"),("tuesday","Tue"),("wednesday","Wed"),
-                       ("thursday","Thu"),("friday","Fri"),("saturday","Sat"),("sunday","Sun")]
-            _day_map = _EN_MAP if en else _RO_MAP
-            _parts = [
-                f"{label} {schedule[key]['open']}-{schedule[key]['close']}"
-                for key, label in _day_map
-                if schedule.get(key)
-            ]
-            if _parts:
-                _sched_str = ("Our schedule: " if en else "Programul nostru: ") + ", ".join(_parts) + ". "
-
-        if available_days:
-            if en:
-                day_labels = []
-                for d in available_days[:5]:
-                    try:
-                        dt = datetime.strptime(d["date"], "%Y-%m-%d")
-                        day_labels.append(f"{dt.strftime('%A')} {dt.day} {dt.strftime('%B')}")
-                    except (ValueError, KeyError):
-                        pass
-                if day_labels:
-                    return f"{_sched_str}Which day do you prefer? Available: {', '.join(day_labels)}."
-            else:
-                day_labels = []
-                for d in available_days[:5]:
-                    dn = d.get("day_name", "").capitalize()
-                    dnum = str(d.get("day", ""))
-                    mon = d.get("month", "")
-                    label = " ".join(p for p in (dn, dnum, mon) if p)
-                    if label:
-                        day_labels.append(label)
-                if day_labels:
-                    return f"{_sched_str}Ce zi preferi? Avem disponibil: {', '.join(day_labels)}."
-        return ("Which day do you prefer?" if en else "Ce zi preferi?") if not _sched_str else (
-            f"{_sched_str}Which day do you prefer?" if en else f"{_sched_str}Ce zi preferi?"
-        )
+        summary = _build_schedule_summary(schedule, en)
+        if summary:
+            return get_message("ASK_DAY_WITH_SCHEDULE", _lang).format(schedule_summary=summary)
+        return get_message("ASK_DAY_NO_SCHEDULE", _lang)
 
     # Day set, time missing — prefer day_slots from booking_state (set by chat.py line ~412),
     # fall back to available_days lookup if not populated yet.
-    day_name = booking_state.get("day_name", "")
     slots: list = booking_state.get("day_slots") or []
     if not slots and available_days and booking_state.get("day"):
         _match = next((d for d in available_days if d["date"] == booking_state["day"]), None)
         if _match:
             slots = _match.get("slots", [])
-    slots_str = ", ".join(slots)
-    if en:
-        if slots_str:
-            return f"What time would you like on {day_name}? Available times: {slots_str}."
-        return f"What time would you like on {day_name}?"
-    if slots_str:
-        return f"La ce oră vrei pe {day_name}? Ore disponibile: {slots_str}."
-    return f"La ce oră vrei pe {day_name}?"
+    day_phrase = _day_phrase_from_state(booking_state, available_days, en, capitalize=True)
+    times_str = _format_times(slots, en)
+    if times_str:
+        return get_message("ASK_TIME_WITH_SLOTS", _lang).format(day=day_phrase, times=times_str)
+    return get_message("ASK_TIME_NO_SLOTS", _lang).format(day=day_phrase)
 
 
 def get_field_suffix(
@@ -790,6 +780,126 @@ def _is_offtopic_collecting(message: str, booking_state: dict) -> bool:
     return True
 
 
+# ─── T0.6: schedule summary + slot-time formatting (anti-invention) ─────────
+
+_RO_WEEKDAY_RANGE = {
+    "monday": "luni", "tuesday": "marți", "wednesday": "miercuri",
+    "thursday": "joi", "friday": "vineri", "saturday": "sâmbătă", "sunday": "duminică",
+}
+_RO_WEEKDAY_SINGLE = {
+    "monday": "luni", "tuesday": "marți", "wednesday": "miercuri",
+    "thursday": "joi", "friday": "vineri", "saturday": "sâmbăta", "sunday": "duminica",
+}
+_EN_WEEKDAY = {
+    "monday": "Monday", "tuesday": "Tuesday", "wednesday": "Wednesday",
+    "thursday": "Thursday", "friday": "Friday", "saturday": "Saturday", "sunday": "Sunday",
+}
+_WEEKDAY_ORDER = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+_RO_TO_EN_WEEKDAY = {
+    "luni": "Monday", "marți": "Tuesday", "marti": "Tuesday", "miercuri": "Wednesday",
+    "joi": "Thursday", "vineri": "Friday", "sâmbătă": "Saturday", "sambata": "Saturday",
+    "duminică": "Sunday", "duminica": "Sunday",
+}
+_RO_TO_EN_MONTH = {
+    "ianuarie": "January", "februarie": "February", "martie": "March", "aprilie": "April",
+    "mai": "May", "iunie": "June", "iulie": "July", "august": "August",
+    "septembrie": "September", "octombrie": "October", "noiembrie": "November", "decembrie": "December",
+}
+
+
+def _schedule_day_hours(hours: Optional[dict]) -> Optional[Tuple[str, str]]:
+    """Normalize one day's schedule entry to (start, end) strings, or None if closed."""
+    if not hours:
+        return None
+    if hours.get("open") is not None and hours.get("close") is not None:
+        return (str(hours["open"]), str(hours["close"]))
+    if hours.get("start") is not None and hours.get("end") is not None:
+        return (f"{int(hours['start']):02d}:00", f"{int(hours['end']):02d}:00")
+    return None
+
+
+def _build_schedule_summary(schedule: Optional[dict], is_english: bool) -> str:
+    """
+    Collapse Client.schedule into a compact working-hours summary.
+    Consecutive days sharing identical hours are merged into a range.
+    Closed days are omitted entirely — never state a day the client does not work.
+    """
+    if not schedule:
+        return ""
+    per_day = [(key, _schedule_day_hours(schedule.get(key))) for key in _WEEKDAY_ORDER]
+
+    groups: List[Tuple[List[str], Tuple[str, str]]] = []
+    i = 0
+    while i < len(per_day):
+        key, hrs = per_day[i]
+        if hrs is None:
+            i += 1
+            continue
+        j = i
+        while j + 1 < len(per_day) and per_day[j + 1][1] == hrs:
+            j += 1
+        groups.append(([k for k, _ in per_day[i:j + 1]], hrs))
+        i = j + 1
+
+    parts = []
+    for keys, (start, end) in groups:
+        if len(keys) >= 2:
+            if is_english:
+                label = f"{_EN_WEEKDAY[keys[0]]} to {_EN_WEEKDAY[keys[-1]]}"
+            else:
+                label = f"de {_RO_WEEKDAY_RANGE[keys[0]]} până {_RO_WEEKDAY_RANGE[keys[-1]]}"
+        else:
+            label = _EN_WEEKDAY[keys[0]] if is_english else _RO_WEEKDAY_SINGLE[keys[0]]
+        parts.append(f"{label} {start}-{end}")
+    return ", ".join(parts)
+
+
+def _parse_hhmm(t: str) -> int:
+    h, m = t.split(":")
+    return int(h) * 60 + int(m)
+
+
+def _format_hhmm(total_minutes: int) -> str:
+    return f"{(total_minutes // 60) % 24:02d}:{total_minutes % 60:02d}"
+
+
+def _format_times(slots: List[str], is_english: bool) -> str:
+    """
+    Render day_slots into text, never inventing a slot not in the list.
+    - >4 evenly-spaced (contiguous) slots -> a range.
+    - >4 irregular slots -> first three + "and a few more".
+    - <=4 slots (any spacing) -> full enumeration ("when in doubt, enumerate").
+
+    RO strings carry a "la"/"între...și" preposition, since the RO sentence
+    ("... am liber {times}.") needs one. EN strings carry no leading
+    preposition — the surrounding template ("I have {times} available")
+    already supplies the verb, so a leading "at"/"between" would double up.
+    """
+    uniq = sorted(set(slots))
+    if not uniq:
+        return ""
+
+    if len(uniq) > 4:
+        mins = [_parse_hhmm(s) for s in uniq]
+        diffs = {mins[k + 1] - mins[k] for k in range(len(mins) - 1)}
+        if len(diffs) == 1:
+            step = diffs.pop()
+            end = _format_hhmm(mins[-1] + step)
+            return (f"{uniq[0]} to {end}" if is_english
+                    else f"între {uniq[0]} și {end}")
+        first_three = uniq[:3]
+        prefix = "" if is_english else "la "
+        tail = "and a few more" if is_english else "și încă câteva ore"
+        return f"{prefix}{', '.join(first_three)} {tail}"
+
+    prefix = "" if is_english else "la "
+    if len(uniq) == 1:
+        return f"{prefix}{uniq[0]}"
+    conj = " and " if is_english else " și "
+    return f"{prefix}{', '.join(uniq[:-1])}{conj}{uniq[-1]}"
+
+
 class AIService:
     """
     Service for AI interactions.
@@ -849,19 +959,11 @@ class AIService:
             raise
         except APIError as e:
             logger.error(f"[{client_id}] OpenAI API error: {e}")
-            msg = (
-                "Sorry, we encountered a technical issue. Please try again."
-                if language == 'en' else
-                "Îmi pare rău, am întâmpinat o problemă tehnică. Vă rog încercați din nou."
-            )
+            msg = get_message("OPENAI_API_ERROR", language if language == 'en' else 'ro')
             return (msg, {"error": str(e)})
         except Exception as e:
             logger.error(f"[{client_id}] Unexpected error in AI service: {e}")
-            msg = (
-                "Technical error. Please try again or contact us directly."
-                if language == 'en' else
-                "Eroare tehnică. Vă rugăm încercați din nou sau contactați-ne direct."
-            )
+            msg = get_message("OPENAI_GENERIC_ERROR", language if language == 'en' else 'ro')
             return (msg, {"error": str(e)})
 
     def _build_booking_instruction(
@@ -870,6 +972,7 @@ class AIService:
         is_english: bool,
         confirmation_message: str,
         available_days: Optional[List[dict]] = None,
+        schedule: Optional[dict] = None,
     ) -> str:
         phase = booking_state.get("phase", "idle")
 
@@ -879,23 +982,104 @@ class AIService:
             return 'Dacă utilizatorul vrea o programare, întreabă ce serviciu doresc.'
 
         _today_str = date.today().strftime("%A, %d %B %Y")
+
+        # Always-present rules for this phase, regardless of which field is being asked.
         if is_english:
-            return (
-                'The booking flow is managed by the system. '
-                'Answer any off-topic questions briefly (1-2 sentences). '
-                'Do NOT ask for name, email, day, time, or say you have booked anything. '
+            lines = [
+                'Do NOT invent dates, prices, services or times that are not in the '
+                'information given to you below.',
+                'Ask for information one field per message, never more than one at a time.',
+            ]
+        else:
+            lines = [
+                'NU inventa date, prețuri, servicii sau ore care nu apar în informațiile de mai jos.',
+                'Cere informațiile câte UN câmp per mesaj, niciodată mai multe deodată.',
+            ]
+
+        service = booking_state.get("service")
+        name = booking_state.get("name")
+        email = booking_state.get("email")
+        day = booking_state.get("day")
+        time_val = booking_state.get("time")
+
+        if not service:
+            lines.append(
+                'NEXT STEP: Ask what service they would like.' if is_english
+                else 'PASUL URMĂTOR: Întreabă-l ce serviciu dorește.'
+            )
+        elif not name:
+            lines.append(
+                'NEXT STEP: Ask for their name.' if is_english
+                else 'PASUL URMĂTOR: Întreabă-l cum îl cheamă.'
+            )
+        elif not email:
+            lines.append(
+                'NEXT STEP: Ask for their email address.' if is_english
+                else 'PASUL URMĂTOR: Întreabă-l adresa de email.'
+            )
+        elif not day:
+            lines.append(
+                'NEXT STEP: Ask what day they would prefer. Do NOT list specific dates '
+                '— let them choose freely.' if is_english
+                else 'PASUL URMĂTOR: Întreabă-l ce zi preferă. NU enumera date concrete '
+                     '— lasă-l să aleagă liber.'
+            )
+            summary = _build_schedule_summary(schedule, is_english)
+            if summary:
+                lines.append(
+                    f'Hours: We are open {summary}.' if is_english
+                    else f'Program: Lucrăm {summary}.'
+                )
+        elif not time_val:
+            entry = next(
+                (d for d in (available_days or []) if d.get("date") == day), None
+            )
+            if entry and entry.get("slots"):
+                times_str = _format_times(entry["slots"], is_english)
+                day_name = entry.get("day_name", "") or ""
+                day_num = entry.get("day", "")
+                month = entry.get("month", "") or ""
+                if is_english:
+                    eng_day = _RO_TO_EN_WEEKDAY.get(day_name.lower(), day_name.capitalize())
+                    eng_month = _RO_TO_EN_MONTH.get(month.lower(), month)
+                    day_phrase = f"{eng_day} {day_num} {eng_month}".strip()
+                    lines.append(
+                        f'NEXT STEP: Say EXACTLY: «On {day_phrase} I have {times_str} '
+                        f'available. What time works for you?»'
+                    )
+                else:
+                    day_phrase = f"{day_name.capitalize()}, {day_num} {month}".strip()
+                    lines.append(
+                        f'PASUL URMĂTOR: Spune EXACT: «{day_phrase} am liber {times_str}. '
+                        f'La ce oră vă așteptăm?»'
+                    )
+            else:
+                lines.append(
+                    'NEXT STEP: Ask what time they would prefer.' if is_english
+                    else 'PASUL URMĂTOR: Întreabă-l la ce oră preferă.'
+                )
+        else:
+            lines.append(
+                'All fields are collected — hand off to the confirmation step.' if is_english
+                else 'Toate câmpurile sunt completate — treci la pasul de confirmare.'
+            )
+
+        if is_english:
+            lines.append(
                 f'Today is {_today_str}. If the user mentions relative dates like '
                 '"next Friday", "next week Thursday", "in two weeks", "next month" — '
-                'resolve the exact date yourself based on today\'s date. Do not ask for clarification on standard relative dates.'
+                'resolve the exact date yourself based on today\'s date. Do not ask for '
+                'clarification on standard relative dates.'
             )
-        return (
-            'Sistemul gestionează flow-ul de programare. '
-            'Răspunde scurt (1-2 propoziții) la întrebările off-topic. '
-            'NU cere nume, email, zi sau oră. NU spune că ai programat sau confirmat ceva. '
-            f'Astăzi este {_today_str}. Dacă userul menționează date relative precum '
-            '"vinerea cealaltă", "săptămâna viitoare joi", "peste două săptămâni", "luna viitoare" — '
-            'rezolvă singur data exactă bazat pe data curentă. Nu cere clarificări pentru date relative standard.'
-        )
+        else:
+            lines.append(
+                f'Astăzi este {_today_str}. Dacă userul menționează date relative precum '
+                '"vinerea cealaltă", "săptămâna viitoare joi", "peste două săptămâni", '
+                '"luna viitoare" — rezolvă singur data exactă bazat pe data curentă. '
+                'Nu cere clarificări pentru date relative standard.'
+            )
+
+        return '\n'.join(lines)
 
     def build_system_prompt(
         self,
@@ -1032,7 +1216,8 @@ class AIService:
         # PROFESSIONAL plan — with calendar booking
         state = booking_state or {"phase": "idle"}
         booking_instruction = self._build_booking_instruction(
-            state, is_english, confirmation_message, available_days=available_days
+            state, is_english, confirmation_message,
+            available_days=available_days, schedule=client.schedule,
         )
 
         if is_english:

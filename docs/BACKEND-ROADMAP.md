@@ -200,6 +200,29 @@ filesystem — this task does not change that and does not touch production.
 
 ---
 
+## T0.8b — Confirmation email is Romanian-only
+
+**Why.** `email_service.py:71-83` (default body) and `:125-128` (default
+subject) have no `if language == "en"` branch anywhere in `EmailService` —
+confirmed by reading the whole file (BACKEND-STATE.md, T0.6c Phase 1
+inventory). A customer of an English-configured client books successfully,
+gets an English chat confirmation, and then receives a Romanian
+confirmation email. Per-client override via `client.email_template` exists
+but doesn't help — a client who never set a custom template still gets the
+hardcoded Romanian default regardless of `widget_config.language`.
+
+**In scope, first step only.** Report the cost of adding an English branch
+before implementing it: whether the per-client `email_template` override
+mechanism needs a language-keyed shape too, whether `send_reminder()`
+(currently dead code — see BACKEND-ROADMAP.md's Parked table) should be
+fixed at the same time or left alone, and whether any client currently
+relies on the Romanian-regardless-of-language behavior.
+
+**Out of scope.** Implementing the English branch itself, until the cost
+report is reviewed.
+
+---
+
 ## T0.9 — Out-of-flow language audit
 
 **Why.** T0.6 fixes what the bot says inside the booking flow. Everything
@@ -372,6 +395,42 @@ pytest tests/ -q
 DB_BACKEND=postgres pytest tests/harness -q     # adjust to whatever T1 defines
 git diff --stat                                  # existing tests untouched
 ```
+
+---
+
+## T1.5 — Rewrite chat.py
+
+**Why.** `app/routers/chat.py` has 29 distinct `ChatResponse(` return sites.
+T0.6c's Phase 1 inventory (BACKEND-STATE.md) found seven independent
+hand-rolled constructions of "what time on {day}?", four independent and
+mutually-inconsistent constructions of "that time is taken," and three
+live sites all separately building "Perfect! Să confirm: ... Este totul
+corect?" None of them share a canonical path. Across T0.6, T0.6b and
+T0.6c, three consecutive sessions each delivered the business owner's
+approved wording somewhere that turned out to be unreachable, because
+there was no single place "the thing GPT — or Python — says next" lived.
+`app/messages.py` (T0.6c) gives the *strings* one home; this task is what
+gives the *control flow* one, so a wording fix only has to happen once.
+
+**In scope.** A structural rewrite of the booking-turn handling in
+`chat.py` — collapsing the duplicate constructions T0.6c catalogued into
+single code paths, each sourcing its text from `app/messages.py`.
+
+**Out of scope.** Changing the field order, the state machine's phases, or
+any short-circuit's actual decision logic — this is a reachability and
+duplication fix, not a behavior change. Wording decisions belong to
+T0.6d, not this task.
+
+**Explicitly gated behind T1.** Without T1's end-to-end harness, a
+rewrite of a 1400-line file with this much conditional logic and close to
+zero existing test coverage on the exact turns it handles is a gamble, not
+engineering — there is currently no automated way to prove the rewrite
+preserves every short-circuit's behavior turn-for-turn.
+
+**APPROVAL GATE.** Propose the restructuring approach — e.g. a per-phase
+dispatch table, an explicit turn-classification step before any
+extraction (this may overlap with T0.10's work and should be sequenced
+against it) — before writing code.
 
 ---
 
@@ -693,3 +752,4 @@ Small, last, cheap.
 | Monthly frequent-questions report (Starter) | Blocked by T7.5 (job scheduler) and D13 (30-day conversation retention — the report needs a month of rows to summarize). |
 | Multi-calendar and per-specialist routing (Business) | Blocked by a schema change — the current data model assumes exactly one calendar per client. |
 | One-click confirmation 48h before the appointment (Business) | Blocked by T7.5 (job scheduler). |
+| Rate-limit message (`usage_service.py:166,176`), spam-detection message (`usage_service.py:279`), and the global 500 handler (`main.py:504-515`) are English-only and customer-visible | Lower priority than T0.8b's confirmation-email gap — these are edge-case paths (rate limiting, spam, unhandled crash), not the main booking flow. Found during T0.6c's Phase 1 inventory. No task owns this yet. |

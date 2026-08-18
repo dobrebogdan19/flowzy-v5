@@ -353,12 +353,46 @@ tenant's usage data, the opposite of this work stream's goal.
 
 ---
 
-## D17 — The green baseline for this work stream is "2 failed, 311 passed, 3 skipped, 12 xfailed," not zero
+## D17 — The green baseline for this work stream is "2 failed, 361 passed, 3 skipped, 0 xfailed," not zero
 
-**Decided.** From Session 5 (T0.5) onward, BACKEND.md §8's "no new failures
-introduced" is measured against `pytest -q` → 2 failed, 311 passed, 3
-skipped, 12 xfailed — not against a fully green 0-failed run. The 2 named
-failures are `test_production_ready.py::TestRateLimiting::test_rate_limit_headers`
+**Updated 2026-08-18 (Session 9, T0.6c).** Baseline moved again, from "2
+failed, 345 passed, 3 skipped, 0 xfailed" (Session 8) to **"2 failed, 361
+passed, 3 skipped, 0 xfailed"** (Session 9), measured by a single
+`pytest -q` run at the end of the session (summary: "2 failed, 361 passed,
+3 skipped, 78 warnings in 53.73s"). Arithmetic: 345 + 16 new tests
+(`tests/test_messages.py` — 4 for `app/messages.py` itself, 12 pinning the
+exact pre-T0.6c output of every rewired call site) = 361. The 2 named
+failures are unchanged — confirming no regression.
+
+**Updated 2026-08-18 (Session 8, T0.6b).** Baseline moved again, from "2
+failed, 329 passed, 3 skipped, 0 xfailed" (Session 7) to **"2 failed, 345
+passed, 3 skipped, 0 xfailed"** (Session 8), measured by a single
+`pytest -q` run at the end of the session (summary: "2 failed, 345 passed,
+3 skipped, 78 warnings in 147.69s"). Arithmetic: 329 + 16 new tests
+(`TestT06bGenerateBookingMessage`, asserting `generate_booking_message()`'s
+approved wording per step in RO/EN plus a negative-control anti-invention
+check — see D18) = 345. The 2 named failures are unchanged — confirming no
+regression.
+
+**Updated 2026-08-18 (Session 7, T0.6).** Baseline moved from "2 failed, 311
+passed, 3 skipped, 12 xfailed" (Session 5) to "2 failed, 329 passed, 3
+skipped, 0 xfailed" (Session 7), measured by a single `pytest -q` run at
+the end of the session (summary: "2 failed, 329 passed, 3 skipped, 78
+warnings in 90.10s"). Arithmetic: 311 passed + 12 formerly-`xfail(strict=True)`
+tests now passing for real (T0.6 wrote the instruction text D9 was waiting
+on, discharging D9's standing obligation — see D9's own "Revisit if" line)
++ 6 new tests added this session for T0.6's acceptance criteria (4 in the
+implementation pass, 2 negative-control tests added in the same session's
+closeout pass) = 329. The 2 named failures are unchanged —
+`test_production_ready.py::TestRateLimiting::test_rate_limit_headers` and
+`test_api.py::TestGDPREndpoints::test_delete_customer_data` — confirming no
+regression. Per this decision's own "Revisit if" line below, updating here
+in the same session the baseline moved, rather than letting it drift.
+
+**Decided (original, Session 5).** From Session 5 (T0.5) onward, BACKEND.md
+§8's "no new failures introduced" is measured against a named baseline, not
+against a fully green 0-failed run. The 2 named failures are
+`test_production_ready.py::TestRateLimiting::test_rate_limit_headers`
 and `test_api.py::TestGDPREndpoints::test_delete_customer_data`.
 
 **Why.** T0.5's own Group 4 triage concluded, in writing, that both of these
@@ -383,6 +417,65 @@ unexamined pile of red tests.
 `main.py`'s GDPR response shape) fixes either of the two named code defects.
 Update this line and the Current-position baseline in BACKEND-STATE.md the
 same session that happens — do not let the baseline drift silently.
+
+---
+
+## D18 — No pre-existing test asserted `generate_booking_message()`'s wording; there was no stale-test conflict to resolve for T0.6b
+
+**Decided.** T0.6b's task prompt anticipated a conflict analogous to T0.6's
+(where pre-existing tests asserted informal placeholder substrings like
+`"cheamă"` against approved formal wording) and asked for it to be argued in
+writing before any test was touched. On investigation, that conflict does
+not exist for `generate_booking_message()`. Three separate searches, all
+negative:
+  - `grep -rn "generate_booking_message" tests/` → no matches. No test
+    calls the function directly, unit-level or otherwise.
+  - `grep -rn "Cum te cheamă|Ce email ai|Ce serviciu vrei|La ce oră vrei|Ce zi preferi|Să confirm:|Perfect! To confirm" tests/`
+    → no matches. None of the old informal placeholder strings this
+    function used to return appear in any test, directly or as part of a
+    larger assertion.
+  - `grep -rn "data\[.message.\]|response.json().*message|.message ==" tests/`
+    → the only HTTP-level assertions on a chat response's `message` field
+    are `test_production_ready.py`'s off-topic/prompt-injection tests
+    (checking the *absence* of leaked content like "paris"/"system prompt")
+    and one unrelated GDPR test — none assert booking-flow wording.
+  - The `"cheamă"` example the task prompt itself gave is a real assertion,
+    but it targets `_build_booking_instruction()`
+    (`tests/test_collected_hint.py::TestOneFieldAtATime::test_name_missing_asks_only_name_ro`)
+    — a different function, T0.6's declared scope, explicitly not touched
+    by T0.6b. The task prompt's own note ("A test asserting on
+    `_build_booking_instruction()` output is NOT stale") already excludes
+    it.
+
+No test was updated, weakened, or argued away, because none needed to be.
+16 new tests were added instead (`TestT06bGenerateBookingMessage`,
+`tests/test_collected_hint.py`), asserting the approved wording verbatim for
+every reachable step plus a negative-control anti-invention check, so a
+future regression to the informal placeholders fails loudly going forward —
+which is what the anticipated stale-test cleanup would have achieved, had
+one been needed.
+
+**Why.** `generate_booking_message()` was not covered by any of the tests
+that exercise the booking flow (`test_bug_fixes.py`, `test_api.py`,
+`test_production_ready.py`, `test_isolation.py`, `test_collected_hint.py`)
+before this session — a real gap (T0.6b's own motivation was that this is
+the function real customers read, yet nothing pinned its wording), not
+evidence the wording was untestable. Filling that gap with new tests is the
+correct response to an untested function; inventing a "stale test" argument
+for tests that don't exist would have been fabricating a resolution to a
+non-problem.
+
+**Rejected.** Writing a decision entry that describes updating specific
+named pre-existing tests — would misrepresent what happened. Skipping a
+decision entry entirely — the task explicitly asked for one, and "we
+checked and there was nothing to resolve" is itself worth recording so a
+future session doesn't re-run the same search from scratch.
+
+**Revisit if.** A future audit finds a test this search missed (e.g. an
+integration test added after this session, or a fixture-level snapshot
+test) that does assert old placeholder wording. If so, that test is stale
+under the same reasoning as D8/D15/D16 and should be updated with its own
+argument, not silently left red.
 
 ---
 
