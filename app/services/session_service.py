@@ -26,6 +26,7 @@ DEFAULT_BOOKING_STATE = {
     "awaiting_field": None,
     "awaiting_booking_confirm": False,
     "name_reject_count": 0,
+    "pending_disambiguation": None,
 }
 
 

@@ -197,9 +197,11 @@ class TestInvalidNameObscenity:
         return session_id
 
     @pytest.mark.api
-    async def test_obscenity_rejected_first_two_times_then_accepted(
+    async def test_obscenity_rejected_reject_reject_explain_accept(
         self, client, db_session, sample_client, monkeypatch
     ):
+        # T0.6f Defect 2: the reject-twice-then-accept rule was widened to
+        # reject, reject, explain, accept — see BACKEND-DECISIONS.md D25.
         sample_client.service_durations = {"detartraj": 30}
         await db_session.commit()
         _fail_gpt(monkeypatch)
@@ -217,12 +219,19 @@ class TestInvalidNameObscenity:
         )
         assert "nu am înțeles numele" in r3.json()["message"].lower()
 
-        # Third consecutive obscene reply — accepted, flow continues (asks email).
+        # Third consecutive obscene reply — explained, not silently accepted.
         r4 = await client.post(
+            f"/api/chat/{sample_client.client_id}",
+            json={"message": "coaie", "session_id": session_id},
+        )
+        assert "numele dumneavoastră complet" in r4.json()["message"].lower()
+
+        # Fourth attempt — accepted, flow continues (asks email).
+        r5 = await client.post(
             f"/api/chat/{sample_client.client_id}",
             json={"message": "shit", "session_id": session_id},
         )
-        assert "email" in r4.json()["message"].lower()
+        assert "email" in r5.json()["message"].lower()
 
     @pytest.mark.api
     async def test_legitimate_uncommon_name_not_rejected(

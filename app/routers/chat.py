@@ -37,7 +37,10 @@ from app.services.ai_service import (
     find_service_in_message, find_service_candidates, _nearest_slot, _is_negation,
     generate_booking_message, _is_offtopic_collecting, find_matching_day,
     looks_like_email_typo, is_question_signal, classify_question_topic,
-    contains_obscenity, _build_schedule_summary,
+    contains_obscenity, _build_schedule_summary, _format_times, _day_phrase_from_state,
+    _has_date_signal, resolve_day_outcome, build_day_outcome_message,
+    build_final_confirmation_message, _parse_hhmm, is_medical_advice_request,
+    match_disambiguation_reply, is_structurally_invalid_name, is_greeting_message,
 )
 from app.messages import get_message
 
@@ -312,6 +315,8 @@ async def chat(
                         if not extracted:
                             _diag(f"[EXTRACT] Nothing extracted — awaiting_field={booking_state.get('awaiting_field')!r} | service_durations_keys={list((client.service_durations or {}).keys())}")
                         _old_day_before_extract = booking_state.get("day")
+                        _old_day_name_before_extract = booking_state.get("day_name")
+                        _old_time_before_extract = booking_state.get("time")
                         _old_email_before_extract = booking_state.get("email")
                         for key, value in extracted.items():
                             booking_state[key] = value
@@ -319,6 +324,28 @@ async def chat(
                             booking_state.pop("proposed_time", None)
                         if extracted:
                             logger.info(f"[booking] Extracted: {extracted}")
+
+                        # T0.6f Defect 1: a question naming a weekday/date
+                        # ("pai asta e sambata viitoare nu?") is not a day-change
+                        # request — D20's question-signal check runs before any
+                        # of the day short-circuits below get a chance to act on
+                        # what extraction just resolved. Revert the day/time
+                        # extraction made this turn so the selection is
+                        # unchanged; the message falls through, unclassified as
+                        # a day change, to D20's classifier further down, which
+                        # answers the question and re-renders the still-pending
+                        # field.
+                        if (is_professional and "day" in extracted
+                                and extracted["day"] != _old_day_before_extract
+                                and is_question_signal(msg, language)):
+                            booking_state["day"] = _old_day_before_extract
+                            booking_state["day_name"] = _old_day_name_before_extract
+                            booking_state["time"] = _old_time_before_extract
+                            extracted = {
+                                k: v for k, v in extracted.items()
+                                if k not in ("day", "day_name", "time", "proposed_time")
+                            }
+                            _diag(f"[QUESTION-DAY-GUARD] question with date signal — day reverted to {_old_day_before_extract!r}")
 
                         # Fix 3: day+weekday mismatch — "27 vineri" but 27 isn't a Friday
                         # Fires when bot awaits a day, user typed number+weekday, but find_matching_day returned None
@@ -502,6 +529,46 @@ async def chat(
                                 _diag(f"[RASPO-SC] No slots răspoimâine → Python message")
                                 return ChatResponse(success=True, message=_no_raspo, session_id=session_id, bot_name=client.bot_name)
 
+                        # T0.6d: day request that could not be honoured — classify WHY
+                        # instead of silently re-rendering the current selection (the
+                        # live defect: "cealalta sambata"/"pe 30"/"30 august" all got
+                        # the unchanged day/time question back with no explanation).
+                        # Gated on a date signal being present at all, so this never
+                        # fires for an unrelated message (a name, filler text, etc.)
+                        # — those still reach T0.10's classifier below unchanged.
+                        # While awaiting time, a message that parses as an actual
+                        # time ("09:15") must stay a time request, not a day request —
+                        # _has_date_signal() alone can't tell "09" (an hour) from "9"
+                        # (a day of month) apart; _extract_time() already can.
+                        # T0.6f Defect 1: a date signal can also appear inside a
+                        # genuine question ("asta e sambata viitoare nu?") — D20's
+                        # question-signal check excludes that case too, same as the
+                        # revert above, so a day-outcome message is never shown in
+                        # place of an answer to the actual question asked.
+                        if (booking_state.get("awaiting_field") in ("day", "time")
+                                and not _is_negation(msg)
+                                and _has_date_signal(msg)
+                                and not is_question_signal(msg, language)
+                                and not (booking_state.get("awaiting_field") == "time" and _extract_time(msg))):
+                            _do_matched, _do_outcome, _do_candidate = resolve_day_outcome(
+                                msg, available_days or [], client.schedule,
+                                booking_state_day=_old_day_before_extract,
+                                awaiting_field=booking_state.get("awaiting_field"),
+                            )
+                            if _do_outcome != "matched":
+                                _do_lang = "en" if language == "en" else "ro"
+                                _do_phone = (client.contact or {}).get("phone", "")
+                                _do_msg = build_day_outcome_message(
+                                    _do_outcome, _do_lang, available_days or [],
+                                    requested_date=_do_candidate, phone=_do_phone,
+                                )
+                                _do_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+                                await session_svc.save_messages(session_id, request.message, _do_msg, booking_state=_do_clean)
+                                await usage_svc.increment_messages(client_id)
+                                await client_svc.update_last_activity(client_id)
+                                _diag(f"[DAY-OUTCOME-SC] outcome={_do_outcome!r} → Python message, no GPT")
+                                return ChatResponse(success=True, message=_do_msg, session_id=session_id, bot_name=client.bot_name)
+
                     else:
                         _diag(f"[TURN] Skipped extract_all_fields: is_affirmation={_is_simple_affirmation(msg)} has_question_mark={'?' in msg}")
 
@@ -513,9 +580,10 @@ async def chat(
                             and not booking_state.get("time")):
                         booking_state.pop("proposed_time", None)
                         booking_state["awaiting_field"] = "time"
-                        _neg_pt_dn = booking_state.get("day_name", "ziua selectată")
+                        _neg_pt_is_en = language == "en"
+                        _neg_pt_dn = _day_phrase_from_state(booking_state, available_days, _neg_pt_is_en, capitalize=False) or "ziua selectată"
                         _neg_pt_slots = booking_state.get("day_slots", [])
-                        _neg_pt_slots_str = ", ".join(_neg_pt_slots) if _neg_pt_slots else ""
+                        _neg_pt_slots_str = _format_times(_neg_pt_slots, _neg_pt_is_en)
                         if language == "en":
                             _neg_pt_msg = f"No problem. What time would you prefer on {_neg_pt_dn}?"
                             if _neg_pt_slots_str:
@@ -532,15 +600,14 @@ async def chat(
                         return ChatResponse(success=True, message=_neg_pt_msg, session_id=session_id, bot_name=client.bot_name)
 
                     # Short-circuit: nearest-slot proposed — ask user to confirm, NO GPT
+                    # T0.6d Part B site 1: approved TIME_REQUESTED_TAKEN wording.
                     if booking_state.get("proposed_time") and not booking_state.get("time"):
                         _pt = booking_state["proposed_time"]
-                        _pt_dn = booking_state.get("day_name", "ziua selectată")
-                        if language == "en":
-                            _pt_msg = (f"That exact time isn't available. "
-                                       f"The nearest open slot is {_pt} on {_pt_dn}. Shall I book that?")
-                        else:
-                            _pt_msg = (f"Ora exactă nu este disponibilă. "
-                                       f"Cel mai apropiat slot liber este {_pt} pe {_pt_dn}. Confirmi?")
+                        _pt_requested = booking_state.get("_requested_time", "")
+                        _pt_lang = "en" if language == "en" else "ro"
+                        _pt_msg = get_message("TIME_REQUESTED_TAKEN", _pt_lang).format(
+                            time=_pt_requested, nearest=_pt
+                        )
                         _pt_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
                         await session_svc.save_messages(session_id, request.message, _pt_msg, booking_state=_pt_clean)
                         await usage_svc.increment_messages(client_id)
@@ -586,17 +653,18 @@ async def chat(
                 and extracted["day"] != _old_day_before_extract
                 and _old_day_before_extract is not None
                 and booking_state.get("time") is None):
-            _dc_dn = booking_state.get("day_name", "")
+            # T0.6d Part B site 2: formal DAY_CHANGED_ACK + the approved TIME
+            # wording (day-phrase rendered, slots through _format_times()).
+            _dc_is_en = language == "en"
+            _dc_lang = "en" if _dc_is_en else "ro"
+            _dc_day_phrase = _day_phrase_from_state(booking_state, available_days, _dc_is_en, capitalize=False)
             _dc_slots = booking_state.get("day_slots", [])
-            _dc_slots_str = ", ".join(_dc_slots) if _dc_slots else ""
-            if language == "en":
-                _dc_msg = f"I've changed the day to {_dc_dn}. What time would you like?"
-                if _dc_slots_str:
-                    _dc_msg += f" Available times: {_dc_slots_str}."
+            _dc_times_str = _format_times(_dc_slots, _dc_is_en)
+            if _dc_times_str:
+                _dc_ask = get_message("ASK_TIME_WITH_SLOTS", _dc_lang).format(day=_dc_day_phrase, times=_dc_times_str)
             else:
-                _dc_msg = f"Am schimbat ziua la {_dc_dn}. La ce oră vrei?"
-                if _dc_slots_str:
-                    _dc_msg += f" Ore disponibile: {_dc_slots_str}."
+                _dc_ask = get_message("ASK_TIME_NO_SLOTS", _dc_lang).format(day=_dc_day_phrase)
+            _dc_msg = get_message("DAY_CHANGED_ACK", _dc_lang) + " " + _dc_ask
             _dc_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
             await session_svc.save_messages(session_id, request.message, _dc_msg, booking_state=_dc_clean)
             await usage_svc.increment_messages(client_id)
@@ -633,26 +701,32 @@ async def chat(
             logger.info(f"[SYSTEM_PROMPT] {client_id} phase={booking_state.get('phase')} prompt_len={len(system_prompt)} | booking_instr: {system_prompt[system_prompt.rfind('PROGRAMARE:'):system_prompt.rfind('PROGRAMARE:')+400] or system_prompt[system_prompt.rfind('BOOKING:'):system_prompt.rfind('BOOKING:')+400]}")
 
         # ── Short-circuit: rejected time → Python response, no OpenAI call ──
+        # T0.6d Part B site 3: TIME_REQUESTED_TAKEN (nearest here is the closest
+        # slot that day by raw clock distance — the >3h business-rule cutoff
+        # only gates auto-proposing a slot, it doesn't apply to naming one in
+        # this acknowledgment sentence) followed by the approved TIME wording
+        # with the full list through _format_times(), so the customer isn't
+        # steered only toward that one far-off suggestion.
         _diag(f"[SC-CHECK] is_professional={is_professional} | _rejected_time={booking_state.get('_rejected_time')}")
         if is_professional and booking_state.get("_rejected_time"):
             _rt = booking_state["_rejected_time"]
-            _day_name = booking_state.get("day_name", "")
+            _rt_is_en = language == "en"
+            _rt_lang = "en" if _rt_is_en else "ro"
+            _day_phrase_rt = _day_phrase_from_state(booking_state, available_days, _rt_is_en, capitalize=False)
             _slots: list = []
             if available_days and booking_state.get("day"):
                 _day_entry = next((d for d in available_days if d["date"] == booking_state["day"]), None)
                 if _day_entry:
                     _slots = _day_entry.get("slots", [])
-            _slots_all = ", ".join(_slots) if _slots else ""
-            if language == 'en':
-                _rejection_msg = (
-                    f"The time {_rt} is not available for {_day_name}. "
-                    + (f"Available times are: {_slots_all}." if _slots_all else "No slots available.")
+            if _slots:
+                _rt_nearest = min(_slots, key=lambda s: abs(_parse_hhmm(s) - _parse_hhmm(_rt)))
+                _rejection_msg = get_message("TIME_REQUESTED_TAKEN", _rt_lang).format(time=_rt, nearest=_rt_nearest)
+                _times_str = _format_times(_slots, _rt_is_en)
+                _rejection_msg += " " + get_message("ASK_TIME_WITH_SLOTS", _rt_lang).format(
+                    day=_day_phrase_rt, times=_times_str
                 )
             else:
-                _rejection_msg = (
-                    f"Ora {_rt} nu este disponibilă pentru {_day_name}. "
-                    + (f"Orele disponibile sunt: {_slots_all}." if _slots_all else "Nu există ore disponibile.")
-                )
+                _rejection_msg = get_message("ASK_TIME_NO_SLOTS", _rt_lang).format(day=_day_phrase_rt)
             # Strip _rejected_time before saving (it's transient)
             _clean_state = {k: v for k, v in booking_state.items() if not k.startswith("_")}
             await session_svc.save_messages(
@@ -687,13 +761,14 @@ async def chat(
                         + " " + _sneg_new_day.get("month", "").upper()
                     ).strip()
                     booking_state["day_slots"] = _sneg_new_day.get("slots", [])
-            _sneg_dn = booking_state.get("day_name", "ziua selectată")
+            _sneg_is_en = language == "en"
+            _sneg_dn = _day_phrase_from_state(booking_state, available_days, _sneg_is_en, capitalize=False) or "ziua selectată"
             _sneg_slots = []
             if booking_state.get("day") and available_days:
                 _sneg_match = next((d for d in available_days if d["date"] == booking_state["day"]), None)
                 if _sneg_match:
                     _sneg_slots = _sneg_match.get("slots", [])
-            _sneg_slots_str = ", ".join(_sneg_slots) if _sneg_slots else ""
+            _sneg_slots_str = _format_times(_sneg_slots, _sneg_is_en)
             if language == "en":
                 _sneg_msg = f"What time would you like on {_sneg_dn}?"
                 if _sneg_slots_str:
@@ -717,6 +792,27 @@ async def chat(
                 and _is_simple_affirmation(request.message)
                 and not booking_state.get("_rejected_time")):
 
+            # T0.6d Part C.2: an affirmation carrying a CORRECTED email must not
+            # book under the old address. SC-CONFIRM fires before SC2, so SC2's
+            # own T0.7 email check (chat.py ~line 819) never sees this message —
+            # same check, same EMAIL_CHANGED_MID_FLOW wording, applied here too.
+            _scc_lang = "en" if language == "en" else "ro"
+            _scc_email_match = _EMAIL_RE.search(request.message)
+            if _scc_email_match and _scc_email_match.group(0) != booking_state.get("email"):
+                booking_state["email"] = _scc_email_match.group(0)
+                _scc_email_ack = get_message("EMAIL_CHANGED_MID_FLOW", _scc_lang).format(
+                    email=booking_state["email"]
+                ) + " "
+                _scc_reconfirm = build_final_confirmation_message(
+                    booking_state, available_days, _scc_lang, prefix=_scc_email_ack
+                )
+                _scc_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+                await session_svc.save_messages(session_id, request.message, _scc_reconfirm, booking_state=_scc_clean)
+                await usage_svc.increment_messages(client_id)
+                await client_svc.update_last_activity(client_id)
+                _diag(f"[SC-CONFIRM-EMAIL-CHANGE] corrected email mid-affirmation → re-showing confirmation, not booking")
+                return ChatResponse(success=True, message=_scc_reconfirm, session_id=session_id, bot_name=client.bot_name)
+
             _apt_data = {
                 "customer_name": booking_state.get("name", ""),
                 "customer_phone": None,
@@ -736,28 +832,42 @@ async def chat(
                 _appointment = None
                 _apt_msg = get_message("APPOINTMENT_CREATE_EXCEPTION", language if language == "en" else "ro")
             if _appointment:
+                _ab_is_en = language == "en"
+                _ab_lang = "en" if _ab_is_en else "ro"
                 _svc = booking_state.get("service", "")
-                _dn  = booking_state.get("day_name", "")
+                _dn  = _day_phrase_from_state(booking_state, available_days, _ab_is_en, capitalize=False)
                 _tv  = booking_state.get("time", "")
                 _nm  = booking_state.get("name", "")
                 _em  = booking_state.get("email", "")
+                _phone = (client.contact or {}).get("phone", "")
 
-                # Build confirmation message from widget config template
+                # Build confirmation message from widget config template.
+                # T0.6d Part C.1: D10 requires the business phone regardless of
+                # which template renders — a client's own configured template
+                # currently has no {phone} placeholder at all, so it's appended
+                # rather than silently dropped.
                 _widget = client.widget_config or {}
-                _conf_tmpl = _widget.get("confirmation_message", "")
-                if not _conf_tmpl:
-                    _conf_tmpl = get_message(
-                        "AFTER_BOOKING_DEFAULT", language if language == "en" else "ro"
-                    ).format(service=_svc, day=_dn, time=_tv, name=_nm)
+                _conf_raw_tmpl = _widget.get("confirmation_message", "")
+                if not _conf_raw_tmpl:
+                    _conf_tmpl = get_message("AFTER_BOOKING_DEFAULT", _ab_lang).format(
+                        business_name=client.business_name, service=_svc, day=_dn,
+                        time=_tv, email=_em, phone=_phone,
+                    )
                 else:
                     _conf_tmpl = (
-                        _conf_tmpl
+                        _conf_raw_tmpl
                         .replace("{name}", _nm)
                         .replace("{service}", _svc)
                         .replace("{date}", _dn)
                         .replace("{time}", _tv)
                         .replace("{email}", _em)
                     )
+                    if "{phone}" in _conf_raw_tmpl:
+                        _conf_tmpl = _conf_tmpl.replace("{phone}", _phone)
+                    else:
+                        _conf_tmpl = _conf_tmpl.rstrip() + " " + get_message(
+                            "AFTER_BOOKING_PHONE_LINE", _ab_lang
+                        ).format(phone=_phone)
 
                 _apt_details = _appointment.to_dict()
                 booking_state = dict(DEFAULT_BOOKING_STATE)
@@ -838,13 +948,14 @@ async def chat(
                         ).strip()
                         booking_state["day_slots"] = _neg_new_day.get("slots", [])
                 _neg_day_unavailable = _neg_day_word_present and _neg_new_day is None
-                _neg_dn = booking_state.get("day_name", "ziua selectată")
+                _neg_is_en = language == "en"
+                _neg_dn = _day_phrase_from_state(booking_state, available_days, _neg_is_en, capitalize=False) or "ziua selectată"
                 _neg_slots = []
                 if booking_state.get("day") and available_days:
                     _neg_match = next((d for d in available_days if d["date"] == booking_state["day"]), None)
                     if _neg_match:
                         _neg_slots = _neg_match.get("slots", [])
-                _neg_slots_str = ", ".join(_neg_slots) if _neg_slots else ""
+                _neg_slots_str = _format_times(_neg_slots, _neg_is_en)
                 if language == "en":
                     _neg_prefix = "That day is not available. " if _neg_day_unavailable else ""
                     _neg_msg = _neg_prefix + f"What time would you like on {_neg_dn}?"
@@ -862,36 +973,127 @@ async def chat(
                 _diag(f"[SC2-NEGATION] User denied → reset time, back to collecting, asking for time")
                 return ChatResponse(success=True, message=_neg_msg, session_id=session_id, bot_name=client.bot_name)
 
-            # ── Zi schimbată în scheduling → resetează la collecting cu ziua nouă ──
-            _sc2_new_day = find_matching_day(request.message, available_days or [], awaiting_field=booking_state.get("awaiting_field"))
-            if _sc2_new_day and _sc2_new_day.get("date") != booking_state.get("day"):
-                _sc2_nd_slots = _sc2_new_day.get("slots", [])
-                booking_state["day"] = _sc2_new_day["date"]
-                booking_state["day_name"] = (
-                    _sc2_new_day.get("day_name", "").upper()
-                    + " " + str(_sc2_new_day.get("day", ""))
-                    + " " + _sc2_new_day.get("month", "").upper()
-                ).strip()
-                booking_state["time"] = None
-                booking_state.pop("proposed_time", None)
-                booking_state["phase"] = "collecting"
-                booking_state["awaiting_field"] = "time"
-                booking_state["day_slots"] = _sc2_nd_slots
-                _sc2_slots_str = ", ".join(_sc2_nd_slots)
-                if language == "en":
-                    _sc2_nd_msg = f"I've changed the day to {booking_state['day_name']}. What time would you like?"
+            # ── Zi schimbată/nerezolvată în scheduling → T0.6e Defect 1: resolve
+            # through the same resolve_day_outcome() path Part A (T0.6d) built for
+            # the collecting phase, so a day request here never falls silently
+            # through to the unchanged confirmation re-render below (the live
+            # defect: "cealalta sambata de fapt" / "pe 30 august" both got the
+            # identical confirmation back). Gated on a date signal being present
+            # and the message not already parsing as a time — same reasoning as
+            # Part A's own gate, so "10:00" (a real time answer) still falls
+            # through to the time-update check further down, not here.
+            # T0.6f Defect 1: a question — even one naming a weekday/date —
+            # is not a day-change request. D20's question-signal check runs
+            # before day resolution here too, same as the collecting-phase
+            # site above; the answer follows D20's own services/schedule/
+            # other boundary (a symptom question deflects per D23), and the
+            # selection is left untouched either way.
+            if (_has_date_signal(request.message)
+                    and not _extract_time(request.message)
+                    and not is_question_signal(request.message, language)):
+                _sc2_do_matched, _sc2_do_outcome, _sc2_do_candidate = resolve_day_outcome(
+                    request.message, available_days or [], client.schedule,
+                    booking_state_day=booking_state.get("day"),
+                    awaiting_field=booking_state.get("awaiting_field"),
+                )
+                if _sc2_do_outcome == "matched" and _sc2_do_matched["date"] != booking_state.get("day"):
+                    _sc2_nd_slots = _sc2_do_matched.get("slots", [])
+                    booking_state["day"] = _sc2_do_matched["date"]
+                    booking_state["day_name"] = (
+                        _sc2_do_matched.get("day_name", "").upper()
+                        + " " + str(_sc2_do_matched.get("day", ""))
+                        + " " + _sc2_do_matched.get("month", "").upper()
+                    ).strip()
+                    booking_state["time"] = None
+                    booking_state.pop("proposed_time", None)
+                    booking_state["phase"] = "collecting"
+                    booking_state["awaiting_field"] = "time"
+                    booking_state["day_slots"] = _sc2_nd_slots
+                    _sc2_nd_is_en = language == "en"
+                    _sc2_nd_lang = "en" if _sc2_nd_is_en else "ro"
+                    _sc2_nd_dn = _day_phrase_from_state(booking_state, available_days, _sc2_nd_is_en, capitalize=False)
+                    _sc2_slots_str = _format_times(_sc2_nd_slots, _sc2_nd_is_en)
                     if _sc2_slots_str:
-                        _sc2_nd_msg += f" Available times: {_sc2_slots_str}."
+                        _sc2_nd_ask = get_message("ASK_TIME_WITH_SLOTS", _sc2_nd_lang).format(day=_sc2_nd_dn, times=_sc2_slots_str)
+                    else:
+                        _sc2_nd_ask = get_message("ASK_TIME_NO_SLOTS", _sc2_nd_lang).format(day=_sc2_nd_dn)
+                    _sc2_nd_msg = get_message("DAY_CHANGED_ACK", _sc2_nd_lang) + " " + _sc2_nd_ask
+                    _sc2_nd_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+                    await session_svc.save_messages(session_id, request.message, _sc2_nd_msg, booking_state=_sc2_nd_clean)
+                    await usage_svc.increment_messages(client_id)
+                    await client_svc.update_last_activity(client_id)
+                    _diag(f"[SC2-DAY-CHANGE] scheduling → day changed to {_sc2_do_matched['date']!r}, reset to collecting+time")
+                    return ChatResponse(success=True, message=_sc2_nd_msg, session_id=session_id, bot_name=client.bot_name)
+                elif _sc2_do_outcome not in ("matched",):
+                    # Non-matching outcome — emit its approved message and leave the
+                    # existing selection intact so the customer can still confirm it.
+                    _sc2_do_lang = "en" if language == "en" else "ro"
+                    _sc2_do_phone = (client.contact or {}).get("phone", "")
+                    _sc2_do_msg = build_day_outcome_message(
+                        _sc2_do_outcome, _sc2_do_lang, available_days or [],
+                        requested_date=_sc2_do_candidate, phone=_sc2_do_phone,
+                    )
+                    _sc2_do_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+                    await session_svc.save_messages(session_id, request.message, _sc2_do_msg, booking_state=_sc2_do_clean)
+                    await usage_svc.increment_messages(client_id)
+                    await client_svc.update_last_activity(client_id)
+                    _diag(f"[SC2-DAY-OUTCOME] outcome={_sc2_do_outcome!r} → Python msg, selection kept, no GPT")
+                    return ChatResponse(success=True, message=_sc2_do_msg, session_id=session_id, bot_name=client.bot_name)
+                # outcome == "matched" and it's the already-selected day — nothing
+                # to change; fall through to the confirmation re-render below.
+            elif (_has_date_signal(request.message)
+                    and not _extract_time(request.message)
+                    and is_question_signal(request.message, language)):
+                # T0.6f Defect 1: the exact complement of the day-resolution
+                # gate above — a date-bearing message that is also a question.
+                # Scoped narrowly to what Defect 1 requires: a plain
+                # non-date question in scheduling phase is unaffected,
+                # keeping D20's own classification order untouched beyond
+                # this. Answer per D20's own boundary — a symptom deflects
+                # (D23), services/schedule are direct Python lookups,
+                # anything else escalates to GPT once — then
+                # re-show the confirmation exactly as it already was.
+                _sc2q_lang = "en" if language == "en" else "ro"
+                if is_medical_advice_request(request.message):
+                    _sc2q_phone = (client.contact or {}).get("phone", "")
+                    _sc2q_answer = get_message("MEDICAL_ADVICE_DEFLECTION", _sc2q_lang).format(phone=_sc2q_phone)
                 else:
-                    _sc2_nd_msg = f"Am schimbat ziua la {booking_state['day_name']}. La ce oră vrei?"
-                    if _sc2_slots_str:
-                        _sc2_nd_msg += f" Ore disponibile: {_sc2_slots_str}."
-                _sc2_nd_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
-                await session_svc.save_messages(session_id, request.message, _sc2_nd_msg, booking_state=_sc2_nd_clean)
+                    _sc2q_topic = classify_question_topic(request.message)
+                    if _sc2q_topic == "services":
+                        _sc2q_svc_str = ", ".join(client.service_durations.keys()) if client.service_durations else ""
+                        _sc2q_answer = get_message("SERVICES_LIST", _sc2q_lang).format(services=_sc2q_svc_str)
+                    elif _sc2q_topic == "schedule":
+                        _sc2q_summary = _build_schedule_summary(client.schedule, language == "en")
+                        _sc2q_answer = (
+                            get_message("SCHEDULE_INFO", _sc2q_lang).format(schedule_summary=_sc2q_summary)
+                            if _sc2q_summary else get_message("SCHEDULE_INFO_NO_DATA", _sc2q_lang)
+                        )
+                    else:
+                        _sc2q_system_prompt = ai_service.build_system_prompt(
+                            client, booking_state, available_days, answering_question=True,
+                        )
+                        _sc2q_messages = [{"role": "system", "content": _sc2q_system_prompt}]
+                        for m in chat_history[-20:]:
+                            _sc2q_messages.append(m)
+                        _sc2q_messages.append({"role": "user", "content": request.message})
+                        try:
+                            _sc2q_answer, _ = await ai_service.chat(
+                                messages=_sc2q_messages,
+                                max_tokens=client.token_limit,
+                                client_id=client_id,
+                                language=language,
+                            )
+                        except Exception as e:
+                            logger.error(f"[{client_id}] GPT escalation failed (SC2 question): {e}")
+                            _sc2q_answer = get_message("OPENAI_GENERIC_ERROR", _sc2q_lang)
+                _sc2q_confirm = build_final_confirmation_message(booking_state, available_days, _sc2q_lang, prefix=_sc2_email_ack)
+                _sc2q_reply = f"{_sc2q_answer} {_sc2q_confirm}"
+                _sc2q_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+                await session_svc.save_messages(session_id, request.message, _sc2q_reply, booking_state=_sc2q_clean)
                 await usage_svc.increment_messages(client_id)
                 await client_svc.update_last_activity(client_id)
-                _diag(f"[SC2-DAY-CHANGE] scheduling → day changed to {_sc2_new_day['date']!r}, reset to collecting+time")
-                return ChatResponse(success=True, message=_sc2_nd_msg, session_id=session_id, bot_name=client.bot_name)
+                _diag(f"[SC2-QUESTION] answered in scheduling, selection unchanged, confirmation re-shown")
+                return ChatResponse(success=True, message=_sc2q_reply, session_id=session_id, bot_name=client.bot_name)
 
             # Dacă user a trimis o oră nouă în scheduling, extrage și actualizează
             _sc2_new_time = _extract_time(request.message)
@@ -938,22 +1140,11 @@ async def chat(
                 f"time='{booking_state.get('time')}' "
                 f"phase='{booking_state.get('phase')}'"
             )
-            _svc = booking_state.get("service", "")
-            _dn  = booking_state.get("day_name", "")
-            _tv  = booking_state.get("time", "")
-            _nm  = booking_state.get("name", "")
-            _em  = booking_state.get("email", "")
-            if language == "en":
-                _confirm_ask = (
-                    f"Perfect! To confirm: {_svc} on {_dn} at {_tv} for {_nm} ({_em}). "
-                    f"Is everything correct?"
-                )
-            else:
-                _confirm_ask = (
-                    f"Perfect! Să confirm: {_svc} pe {_dn} la {_tv} pentru {_nm} ({_em}). "
-                    f"Este totul corect?"
-                )
-            _confirm_ask = _sc2_email_ack + _confirm_ask
+            # T0.6d Part B site 4: approved FINAL_CONFIRMATION + its email line.
+            _sc2_conf_lang = "en" if language == "en" else "ro"
+            _confirm_ask = build_final_confirmation_message(
+                booking_state, available_days, _sc2_conf_lang, prefix=_sc2_email_ack
+            )
             if not _sc2_skip:
                 _clean_state = {k: v for k, v in booking_state.items() if not k.startswith("_")}
                 await session_svc.save_messages(
@@ -981,13 +1172,14 @@ async def chat(
                 booking_state.pop("proposed_time", None)
                 booking_state["phase"] = "collecting"
                 booking_state["awaiting_field"] = "time"
-                _sc3_neg_dn = booking_state.get("day_name", "ziua selectată")
+                _sc3_neg_is_en = language == "en"
+                _sc3_neg_dn = _day_phrase_from_state(booking_state, available_days, _sc3_neg_is_en, capitalize=False) or "ziua selectată"
                 _sc3_neg_slots = []
                 if booking_state.get("day") and available_days:
                     _sc3_neg_match = next((d for d in available_days if d["date"] == booking_state["day"]), None)
                     if _sc3_neg_match:
                         _sc3_neg_slots = _sc3_neg_match.get("slots", [])
-                _sc3_neg_slots_str = ", ".join(_sc3_neg_slots) if _sc3_neg_slots else ""
+                _sc3_neg_slots_str = _format_times(_sc3_neg_slots, _sc3_neg_is_en)
                 if language == "en":
                     _sc3_neg_msg = f"What time would you like on {_sc3_neg_dn}?"
                     if _sc3_neg_slots_str:
@@ -1015,43 +1207,30 @@ async def chat(
             elif _sc3_time:
                 _sc3_valid = True
             _sc3_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+            _sc3_is_en = language == "en"
+            _sc3_lang = "en" if _sc3_is_en else "ro"
             if _sc3_valid:
-                _sc3_svc = booking_state.get("service", "")
-                _sc3_day_match = next((d for d in (available_days or []) if d["date"] == booking_state.get("day")), None)
-                if _sc3_day_match:
-                    _sc3_dn = (
-                        _sc3_day_match.get("day_name", "").upper() + " " +
-                        str(_sc3_day_match.get("day", "")) + " " +
-                        _sc3_day_match.get("month", "")
-                    ).strip()
-                else:
-                    _sc3_dn = booking_state.get("day_name", "")
-                _sc3_nm  = booking_state.get("name", "")
-                _sc3_em  = booking_state.get("email", "")
-                if language == "en":
-                    _sc3_msg = (f"Perfect! To confirm: {_sc3_svc} on {_sc3_dn} at {_sc3_time} "
-                                f"for {_sc3_nm} ({_sc3_em}). Is everything correct?")
-                else:
-                    _sc3_msg = (f"Perfect! Să confirm: {_sc3_svc} pe {_sc3_dn} la {_sc3_time} "
-                                f"pentru {_sc3_nm} ({_sc3_em}). Este totul corect?")
+                # T0.6d Part B: same FINAL_CONFIRMATION duplicate Session 9 found
+                # at this second live site.
+                _sc3_msg = build_final_confirmation_message(booking_state, available_days, _sc3_lang)
             else:
-                _sc3_dn = booking_state.get("day_name", "")
+                _sc3_dn = _day_phrase_from_state(booking_state, available_days, _sc3_is_en, capitalize=False)
                 _sc3_slots_list: list = []
                 if available_days and _sc3_day:
                     _sc3_entry2 = next((d for d in available_days if d["date"] == _sc3_day), None)
                     if _sc3_entry2:
                         _sc3_slots_list = _sc3_entry2.get("slots", [])
-                _sc3_slots_preview = ", ".join(_sc3_slots_list[:6])
+                _sc3_times_str = _format_times(_sc3_slots_list, _sc3_is_en)
                 if language == "en":
                     _sc3_msg = (
                         f"That time isn't available for {_sc3_dn}. "
-                        + (f"Available times: {_sc3_slots_preview}. " if _sc3_slots_preview else "")
+                        + (f"Available: {_sc3_times_str}. " if _sc3_times_str else "")
                         + "Which time would you prefer?"
                     )
                 else:
                     _sc3_msg = (
                         f"Acea oră nu este disponibilă pentru {_sc3_dn}. "
-                        + (f"Ore disponibile: {_sc3_slots_preview}. " if _sc3_slots_preview else "")
+                        + (f"Disponibil: {_sc3_times_str}. " if _sc3_times_str else "")
                         + "Ce oră preferi?"
                     )
             await session_svc.save_messages(session_id, request.message, _sc3_msg, booking_state=_sc3_clean)
@@ -1063,10 +1242,18 @@ async def chat(
         # ── Universal name re-ask — all plans (Starter + Professional) ──
         # Fires when awaiting name but extraction failed (noise word, too short, digit, etc.).
         # Prevents Starter clients from reaching GPT with invalid name input.
+        # T0.6d Part C.3: a question asked here used to never reach D20's
+        # classifier — this early return intercepted first and always returned
+        # the generic re-ask regardless of what was actually asked. Starter
+        # clients never reach the classifier block at all (it's gated on
+        # is_professional), so their behavior is unchanged; a Professional
+        # client's question-signal message now falls through to it instead,
+        # preserving D20's own order and escalation boundary exactly.
         if (booking_state.get("phase") == "collecting"
                 and booking_state.get("awaiting_field") == "name"
                 and not extracted.get("name")
-                and not _is_simple_affirmation(msg)):
+                and not _is_simple_affirmation(msg)
+                and not (is_professional and is_question_signal(msg, language))):
             _univ_name_ask = "What's your name?" if language == "en" else "Cum te cheamă?"
             _univ_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
             await session_svc.save_messages(session_id, request.message, _univ_name_ask, booking_state=_univ_clean)
@@ -1079,9 +1266,10 @@ async def chat(
                 and booking_state.get("phase") == "collecting"
                 and booking_state.get("awaiting_field") == "time"
                 and _is_negation(msg)):
-            _neg_dn = booking_state.get("day_name", "ziua selectată")
+            _neg_re_is_en = language == "en"
+            _neg_dn = _day_phrase_from_state(booking_state, available_days, _neg_re_is_en, capitalize=False) or "ziua selectată"
             _neg_slots = booking_state.get("day_slots", [])
-            _neg_slots_str = ", ".join(_neg_slots) if _neg_slots else ""
+            _neg_slots_str = _format_times(_neg_slots, _neg_re_is_en)
             if language == "en":
                 _neg_re_msg = f"What time would you like on {_neg_dn}?"
                 if _neg_slots_str:
@@ -1097,12 +1285,18 @@ async def chat(
             return ChatResponse(success=True, message=_neg_re_msg, session_id=session_id, bot_name=client.bot_name)
 
         # ── Invalid email short-circuit ──
-        # Fires when user sends something with "@" that doesn't match a valid email pattern
-        # at all, or matches but the domain looks like a one-character typo of a common
-        # provider (e.g. "gmail.cmm") — caught before it's ever saved to booking_state.
+        # Fires whenever email is pending and nothing valid was extracted this
+        # turn: a malformed/typo'd address ("gmail.cmm"), or T0.6e's own
+        # widening — a reply with no "@" at all ("pula mea"). The customer is
+        # answering the question just not with an address, so INVALID_EMAIL is
+        # the right response, not an off-topic redirect (which is for a
+        # message that isn't attempting to answer at all). A genuine question
+        # ("cât costă?") is excluded — that still reaches D20's classifier and
+        # its own services/schedule/other question handling, unchanged.
         if (booking_state.get("phase") == "collecting"
                 and booking_state.get("awaiting_field") == "email"
-                and "@" in msg):
+                and ("@" in msg or not extracted.get("email"))
+                and not is_question_signal(msg, language)):
             _email_match = _EMAIL_RE.search(msg)
             _email_is_typo = bool(_email_match) and looks_like_email_typo(_email_match.group(0))
             if not _email_match or _email_is_typo:
@@ -1136,6 +1330,65 @@ async def chat(
                     schedule=client.schedule,
                 )
 
+            # T0.6e: pending disambiguation — a reply to the bot's own
+            # AMBIGUOUS_SERVICE question from last turn, resolved first,
+            # before any other classification (including the medical-advice
+            # check just below). The bot itself supplied the candidate set
+            # one turn ago, so this is the most confident possible plain
+            # answer — checked before D20's own steps, not folded into them.
+            _pending_disambig = booking_state.get("pending_disambiguation")
+            if _pending_disambig:
+                _disambig_matches = match_disambiguation_reply(_pending_disambig, msg)
+                if len(_disambig_matches) == 1:
+                    booking_state["service"] = _disambig_matches[0]
+                    booking_state["pending_disambiguation"] = None
+                    if not booking_state.get("name"):        booking_state["awaiting_field"] = "name"
+                    elif not booking_state.get("email"):     booking_state["awaiting_field"] = "email"
+                    elif not booking_state.get("day"):       booking_state["awaiting_field"] = "day"
+                    elif not booking_state.get("time"):       booking_state["awaiting_field"] = "time"
+                    else:                                     booking_state["awaiting_field"] = None
+                    _disambig_msg = _cls_field_prompt()
+                    _disambig_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+                    await session_svc.save_messages(session_id, request.message, _disambig_msg, booking_state=_disambig_clean)
+                    await usage_svc.increment_messages(client_id)
+                    await client_svc.update_last_activity(client_id)
+                    _diag(f"[CLASSIFY] DISAMBIGUATION resolved → {_disambig_matches[0]!r}, Python msg, NO GPT")
+                    return ChatResponse(success=True, message=_disambig_msg, session_id=session_id, bot_name=client.bot_name)
+                elif len(_disambig_matches) >= 2:
+                    booking_state["pending_disambiguation"] = _disambig_matches
+                    _redisambig_head = ", ".join(_disambig_matches[:-1])
+                    _redisambig_msg = get_message("AMBIGUOUS_SERVICE", _cls_lang).format(a=_redisambig_head, b=_disambig_matches[-1])
+                    _redisambig_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+                    await session_svc.save_messages(session_id, request.message, _redisambig_msg, booking_state=_redisambig_clean)
+                    await usage_svc.increment_messages(client_id)
+                    await client_svc.update_last_activity(client_id)
+                    _diag(f"[CLASSIFY] DISAMBIGUATION narrowed → {_disambig_matches!r}, Python msg, NO GPT")
+                    return ChatResponse(success=True, message=_redisambig_msg, session_id=session_id, bot_name=client.bot_name)
+                else:
+                    # No candidate matched — never trap the customer; clear the
+                    # pending state and fall through to normal classification.
+                    booking_state["pending_disambiguation"] = None
+                    _diag(f"[CLASSIFY] DISAMBIGUATION no match for {msg!r} against {_pending_disambig!r} → cleared, falling through")
+
+            # T0.6e: medical-advice guardrail — checked before any of D20's own
+            # classification steps (INVALID_NAME, AMBIGUOUS_SERVICE, the
+            # question-signal split), so a symptom message can never reach the
+            # "other"-topic GPT escalation below, and is never misread as a
+            # plain field answer either. This is a new pre-check ahead of
+            # D20's step 0 — it does not reorder or remove any of D20's five
+            # existing steps.
+            if is_medical_advice_request(msg):
+                _med_phone = (client.contact or {}).get("phone", "")
+                _med_msg = get_message("MEDICAL_ADVICE_DEFLECTION", _cls_lang).format(phone=_med_phone)
+                _med_field_q = _cls_field_prompt()
+                _med_reply = f"{_med_msg} {_med_field_q}" if _med_field_q else _med_msg
+                _med_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+                await session_svc.save_messages(session_id, request.message, _med_reply, booking_state=_med_clean)
+                await usage_svc.increment_messages(client_id)
+                await client_svc.update_last_activity(client_id)
+                _diag(f"[CLASSIFY] MEDICAL_ADVICE → Python msg, NO GPT: {_med_reply[:80]!r}")
+                return ChatResponse(success=True, message=_med_reply, session_id=session_id, bot_name=client.bot_name)
+
             _has_question = is_question_signal(msg, language)
 
             # A message that reads as a question and also yielded a service this
@@ -1149,26 +1402,33 @@ async def chat(
                 _diag(f"[CLASSIFY] reverted spurious composite name extraction: {extracted['name']!r}")
                 booking_state["name"] = None
 
-            # INVALID_NAME — a name was just extracted this turn but matches the small
-            # obscenity blocklist. Reject up to twice, then accept whatever is supplied —
-            # never trap a customer with a real but unusual name in a rejection loop.
-            # Runs before the awaiting_field re-derive below so a rejected name doesn't
-            # leave awaiting_field pointing past "name".
+            # INVALID_NAME — a name was just extracted this turn but either matches
+            # the small obscenity blocklist or fails T0.6e's structural floor (under
+            # two characters, or no vowel at all — "plm"). T0.6f Defect 2: the
+            # first two rejections use the generic re-ask; the third explains why
+            # a full name is needed instead of accepting silently (the live
+            # consequence of accepting on the third attempt: "plm" written into
+            # the clinic's calendar as the customer's name). The customer is
+            # still never trapped — whatever is supplied on the FOURTH attempt is
+            # accepted. Sequence: reject, reject, explain, accept. Runs before the
+            # awaiting_field re-derive below so a rejected name doesn't leave
+            # awaiting_field pointing past "name".
             _new_name = extracted.get("name") if booking_state.get("phase") == "collecting" else None
-            if _new_name and contains_obscenity(_new_name):
+            if _new_name and (contains_obscenity(_new_name) or is_structurally_invalid_name(_new_name)):
                 _reject_count = booking_state.get("name_reject_count", 0) + 1
-                if _reject_count <= 2:
+                if _reject_count <= 3:
                     booking_state["name"] = None
                     booking_state["name_reject_count"] = _reject_count
                     booking_state["awaiting_field"] = "name"
-                    _inv_name_msg = get_message("INVALID_NAME", _cls_lang)
+                    _inv_name_key = "NAME_REQUIRED_EXPLANATION" if _reject_count == 3 else "INVALID_NAME"
+                    _inv_name_msg = get_message(_inv_name_key, _cls_lang)
                     _inv_name_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
                     await session_svc.save_messages(session_id, request.message, _inv_name_msg, booking_state=_inv_name_clean)
                     await usage_svc.increment_messages(client_id)
                     await client_svc.update_last_activity(client_id)
-                    _diag(f"[CLASSIFY] INVALID_NAME reject_count={_reject_count} → Python msg, NO GPT")
+                    _diag(f"[CLASSIFY] INVALID_NAME reject_count={_reject_count} → Python msg ({_inv_name_key}), NO GPT")
                     return ChatResponse(success=True, message=_inv_name_msg, session_id=session_id, bot_name=client.bot_name)
-                _diag(f"[CLASSIFY] INVALID_NAME reject_count={_reject_count} → accepting after 2 rejections")
+                _diag(f"[CLASSIFY] INVALID_NAME reject_count={_reject_count} → accepting after 3 rejections")
 
             # Ensure awaiting_field is correct before classifying/rendering/saving
             if booking_state.get("phase") == "collecting":
@@ -1200,6 +1460,10 @@ async def chat(
                     and not _is_simple_affirmation(msg)):
                 _svc_candidates = find_service_candidates(msg, client.service_durations, client.knowledge_base or "")
             if len(_svc_candidates) >= 2:
+                # T0.6e: record the candidate set so the NEXT turn's reply
+                # ("simpla") is resolved against it first, before any other
+                # classification — see the pending-disambiguation block above.
+                booking_state["pending_disambiguation"] = _svc_candidates
                 _amb_head = ", ".join(_svc_candidates[:-1])
                 _amb_msg = get_message("AMBIGUOUS_SERVICE", _cls_lang).format(a=_amb_head, b=_svc_candidates[-1])
                 _amb_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
@@ -1249,7 +1513,16 @@ async def chat(
                     # already renders. Zero GPT.
                     _svc_str = ", ".join(client.service_durations.keys()) if client.service_durations else ""
                     _answer = get_message("SERVICES_LIST", _cls_lang).format(services=_svc_str)
-                    _field_q = _cls_field_prompt()
+                    # T0.6f Wording 3: the full list was just given above — the
+                    # pending field's own "Avem: {list}" clause would repeat it
+                    # immediately after. Ask only the short question when the
+                    # pending field is service; any other pending field (name,
+                    # email, day, time) asks its own, unrelated question as
+                    # usual. ASK_SERVICE itself is unchanged everywhere else.
+                    if not booking_state.get("service"):
+                        _field_q = get_message("ASK_SERVICE_NO_LIST", _cls_lang)
+                    else:
+                        _field_q = _cls_field_prompt()
                     _q_reply = f"{_answer} {_field_q}" if _field_q else _answer
                     _svcq_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
                     await session_svc.save_messages(session_id, request.message, _q_reply, booking_state=_svcq_clean)
@@ -1306,6 +1579,44 @@ async def chat(
                     await client_svc.update_last_activity(client_id)
                     _diag(f"[CLASSIFY] QUESTION(other) → GPT called, reply: {_q_reply[:80]!r}")
                     return ChatResponse(success=True, message=_q_reply, session_id=session_id, bot_name=client.bot_name)
+
+        # T0.6e: medical-advice guardrail — general/idle-phase path. Covers
+        # Starter-plan clients (no booking state machine at all) and
+        # Professional clients in genuine idle-phase chat, neither of which
+        # reaches the classifier block above (which already guards its own
+        # GPT escalation the same way). No pending field exists on this path
+        # to re-ask, so the deflection is returned alone.
+        if is_medical_advice_request(request.message):
+            _med2_lang = "en" if language == "en" else "ro"
+            _med2_phone = (client.contact or {}).get("phone", "")
+            _med2_msg = get_message("MEDICAL_ADVICE_DEFLECTION", _med2_lang).format(phone=_med2_phone)
+            _med2_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+            await session_svc.save_messages(session_id, request.message, _med2_msg, booking_state=_med2_clean)
+            await usage_svc.increment_messages(client_id)
+            await client_svc.update_last_activity(client_id)
+            _diag(f"[MEDICAL_ADVICE] general path → Python msg, NO GPT: {_med2_msg[:80]!r}")
+            return ChatResponse(success=True, message=_med2_msg, session_id=session_id, bot_name=client.bot_name)
+
+        # T0.6f Wording 2: a repeated greeting mid-conversation (no booking in
+        # progress) must not echo the same greeting sentence a second time —
+        # GPT's own greeting instruction has no memory of what it already
+        # said this conversation. Same shared general path as the
+        # medical-advice guardrail above (checked after it, so a message that
+        # happens to combine both never loses the higher-priority deflection).
+        # chat_history is empty on the very first turn, so a customer's
+        # opening "salut" still reaches GPT and gets the real greeting_template
+        # text, unaffected.
+        if (chat_history
+                and (not is_professional or booking_state.get("phase") == "idle")
+                and is_greeting_message(request.message)):
+            _greet_lang = "en" if language == "en" else "ro"
+            _greet_msg = get_message("REPEATED_GREETING", _greet_lang)
+            _greet_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+            await session_svc.save_messages(session_id, request.message, _greet_msg, booking_state=_greet_clean)
+            await usage_svc.increment_messages(client_id)
+            await client_svc.update_last_activity(client_id)
+            _diag(f"[REPEATED_GREETING] general path → Python msg, NO GPT")
+            return ChatResponse(success=True, message=_greet_msg, session_id=session_id, bot_name=client.bot_name)
 
         # Build messages for OpenAI (system_state entries already filtered out)
         messages = [{"role": "system", "content": system_prompt}]
@@ -1517,8 +1828,9 @@ async def chat(
                 re.search(r'\b0[89]:[0-9]|1[0-9]:[0-9]|luni|lun\b|monday|program\b|schedule\b', _resp_l)
             )
             if _looks_like_schedule:
-                _avail_slots_str = ", ".join(booking_state["day_slots"])
-                _dn_suffix = booking_state.get("day_name", "ziua selectată")
+                _suffix_is_en = language == "en"
+                _avail_slots_str = _format_times(booking_state["day_slots"], _suffix_is_en)
+                _dn_suffix = _day_phrase_from_state(booking_state, available_days, _suffix_is_en, capitalize=False) or "ziua selectată"
                 if language == "en":
                     _slots_suffix = f"\n\nAvailable times for {_dn_suffix}: {_avail_slots_str}."
                 else:

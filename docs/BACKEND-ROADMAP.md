@@ -147,6 +147,42 @@ Romanian customer-facing text. Wait for the table.
 
 ---
 
+### T0.6's ad hoc follow-ups (T0.6b/c/d/e)
+
+None of these four were originally roadmap rows — each was added mid-stream
+as a direct, same-numbering-family follow-on to what the previous one found.
+Recorded here so this file stops being a map with four done tasks missing
+from it.
+
+- **T0.6b** (Session 8, DONE) — moved the approved wording table into
+  `generate_booking_message()`, the function customers actually read (T0.6
+  itself only touched the unreachable `_build_booking_instruction()`).
+- **T0.6c** (Session 9, DONE) — full customer-facing string inventory across
+  the repo, plus creation of `app/messages.py` as the single source of truth;
+  rewired the 28 single-reachable-site strings into it.
+- **T0.6d** (Session 14, DONE) — five day-request outcomes
+  (`resolve_day_outcome()`/`build_day_outcome_message()`) replacing the
+  silent day/time re-ask in the collecting phase; text-unified four divergent
+  wording sites T0.6c catalogued; AFTER_BOOKING phone (D10); SC-CONFIRM's own
+  email-correction gap. See D21/D22.
+- **T0.6e** (Session 15, DONE) — day resolution now also runs in the
+  scheduling phase (not just collecting); a reply to the bot's own
+  AMBIGUOUS_SERVICE question is recognised via a pending-disambiguation
+  state; a structural name floor (vowel + length) and a widened
+  non-address-while-email-pending routing; a Python-only medical-advice
+  deflection checked ahead of both GPT call sites. See D23/D24.
+- **T0.6f** (Session 16, DONE) — a question naming a weekday/date is no
+  longer misread as a day-change request, in both the collecting-phase
+  day/time short-circuits and SC2's scheduling-phase day resolution; the
+  name-rejection loop now explains on the third attempt before accepting on
+  the fourth (reject, reject, explain, accept); the widget-config endpoint
+  now prefers `greeting_template` over `welcome_message`; a repeated
+  greeting mid-conversation uses a varied Python line; a services-question
+  follow-up drops the redundant "Avem:" clause; the confirmation's email
+  line reworded. See D25.
+
+---
+
 ## T0.7 — Three observed conversation defects
 
 Found by Dobre in manual runs through the real widget. Each needs a defined

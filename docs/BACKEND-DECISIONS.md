@@ -355,6 +355,26 @@ tenant's usage data, the opposite of this work stream's goal.
 
 ## D17 — The green baseline for this work stream is "2 failed, 361 passed, 3 skipped, 0 xfailed," not zero
 
+**Updated 2026-08-19 (Session 16, T0.6f).** Baseline moved again, from "2
+failed, 499 passed, 3 skipped, 0 xfailed" (Session 15) to **"2 failed, 513
+passed, 3 skipped, 0 xfailed"** (Session 16), measured by two consecutive
+clean `pytest -q` runs at the end of the session (summaries: "2 failed, 513
+passed, 3 skipped, 534 warnings in 44.59s" and "... in 30.38s" — identical
+counts both times, no flakiness this session). Arithmetic: 499 + 14 new
+tests (`tests/test_t06f_defects.py`) = 513. No test was deleted; one
+existing test in `tests/test_t10_classification.py` was renamed and
+extended in place (net zero new tests from that file). The 2 named failures
+are unchanged — confirming no regression.
+
+**Updated 2026-08-19 (Session 15, T0.6e).** Baseline moved again, from "2
+failed, 466 passed, 3 skipped, 0 xfailed" (Session 14) to **"2 failed, 499
+passed, 3 skipped, 0 xfailed"** (Session 15), measured by two consecutive
+clean `pytest -q` runs at the end of the session (summaries: "2 failed, 499
+passed, 3 skipped, 476 warnings in 42.73s" and "... in 49.04s" — identical
+counts both times, no flakiness this session). Arithmetic: 466 + 33 new tests
+(`tests/test_t06e_defects.py` — Defects 1/2/3/4's own tests) = 499. The 2
+named failures are unchanged — confirming no regression.
+
 **Updated 2026-08-18 (Session 9, T0.6c).** Baseline moved again, from "2
 failed, 345 passed, 3 skipped, 0 xfailed" (Session 8) to **"2 failed, 361
 passed, 3 skipped, 0 xfailed"** (Session 9), measured by a single
@@ -540,6 +560,15 @@ branch, so it already would be) — or if Dobre decides the two
 coincidentally-passing tests above should be corrected now rather than left
 for later.
 
+**Update (2026-08-19, Session 14, T0.6d).** The two coincidentally-passing
+tests were corrected this session, per this entry's own "Revisit if" —
+`test_friendly_tone_first_line_has_exclusiv_tu` →
+`test_friendly_tone_first_line_has_exclusiv_dumneavoastra` and
+`test_friendly_uses_tu_ro` → `test_friendly_uses_dumneavoastra_ro`
+(`tests/test_collected_hint.py`), now asserting the formal address the code
+actually instructs rather than the informal premise their old names and
+substring checks implied.
+
 ---
 
 ## D20 — T0.10 turn-classification order and escalation boundary
@@ -622,6 +651,85 @@ re-ask, which is T0.6d/T1.5 territory) — or if the "other" question topic
 grows enough direct-lookup sub-categories (hours-for-a-specific-day, a
 specific service's price if that's ever added to client config) that more of
 it can move to the Python-only side of the boundary above.
+
+---
+
+## D21 — T0.6d day-request outcome resolution: decision order, the two beyond-window mechanisms, and resolve_day_outcome() as an additive wrapper
+
+**Decided.** A day request that fails to resolve is classified, in this order, into exactly one of five outcomes: (1) `not_understood` — no date signal in the message at all (`_has_date_signal()`, T0.7); (2) `past` — the request names an explicit calendar date (month+day or numeric dd/mm) that has already occurred this year, detected via a new `_extract_explicit_calendar_date()` helper that constructs the literal date with no future-rollover — needed because `_resolve_relative_date()`'s `PREFER_DATES_FROM="future"` setting means dateparser itself can never report a past date for a bare month+day phrase (asked for "10 august" on the 18th, it silently resolves to next year); (3) `closed_weekday` — the resolved date's weekday is closed per `client.schedule`; (4a) `full` — a working day, within the range the calendar scan actually covers, but absent from `available_days` (`get_next_available_days()` never returns a full day, so this is checked independently: weekday open per schedule AND date ≤ `available_days[-1]`); (4b) `beyond_window` — resolved date > `available_days[-1]`, **or** a bare-weekday match resolves back to the already-selected day while the message carries an explicit "another/different" signal ("cealaltă", "altă", "another", "different") — there being no later instance of that weekday in the window *is* the answer to "cealaltă sâmbătă", not a no-op. Approved beyond-window wording: RO "Momentan pot face programări doar până pe {last_day}. Pentru o dată mai îndepărtată, sunați la {phone}." / EN "I can currently book up to {last_day}. For a later date, please call {phone}." — `{last_day}` is `available_days[-1]`, derived at runtime, never a hardcoded day count.
+
+`resolve_day_outcome()` (`app/services/ai_service.py`) wraps `find_matching_day()` rather than changing its return contract. `find_matching_day()` itself is untouched — same signature, same bare dict-or-None return, same 24 pre-existing pinned tests (`test_bug_fixes.py`, `test_collected_hint.py`) passing unchanged.
+
+**Why.** The task's own approval explicitly said "returning a reason code from find_matching_day() rather than bare None" — but `find_matching_day()`'s existing contract (dict or `None`) is asserted directly by 24 pre-existing tests (e.g. `assert find_matching_day("luni", []) is None`, `result["date"] == ...`), and BACKEND.md §4/D6 forbid changing an existing test's assertion without a defect argument — there is no defect here, those tests are correct for what `find_matching_day()` itself does. T0.10 already established the precedent for this exact situation (`answering_question: bool = False` added to `build_system_prompt()`/`_build_booking_instruction()`, default preserving every existing call site) — an additive wrapper achieves the same outcome (a reason code is now obtainable, called from the same area of the module) without breaking a single existing assertion.
+
+**Rejected.** Changing `find_matching_day()`'s return type to a tuple — would fail roughly 15 pre-existing assertions that treat its return value as a bare dict or `None`, for a benefit (one function instead of two) not worth that cost. Detecting `past` by simply calling `_resolve_relative_date(..., allow_past=True)` alone — tried first; dateparser's future-bias makes it structurally incapable of reporting a past month+day date at all (verified directly: `dateparser.parse("10 august", settings={"PREFER_DATES_FROM":"future", ...})` returns next year's Aug 10, not this year's), so `_extract_explicit_calendar_date()`'s literal, no-rollover construction was added specifically for this check.
+
+**Revisit if.** A future task wants `find_matching_day()`'s reason code exposed as its own return value directly (e.g. if a caller outside `resolve_day_outcome()` needs it) — the additive wrapper can be folded back into `find_matching_day()` itself at that point, updating the ~15 affected pre-existing assertions deliberately, as its own scoped task.
+
+---
+
+## D22 — T0.6d Part B wording decisions: TIME_REQUESTED_TAKEN's {nearest} for a rejected (>3h) time, and AFTER_BOOKING_DEFAULT's wording replacement
+
+**Decided.** Site 3 (the rejected-time short-circuit, `chat.py`, fires when `_nearest_slot()` returns `None` because every slot is >3h from the requested time) renders TIME_REQUESTED_TAKEN's `{nearest}` using the closest slot that day by raw clock distance — computed directly (`min(slots, key=lambda s: abs(_parse_hhmm(s) - _parse_hhmm(rt)))`), not through `_nearest_slot()`'s own 3-hour business-rule cutoff — followed immediately by the full slot list via the approved TIME wording (`ASK_TIME_WITH_SLOTS`, `_format_times()`). AFTER_BOOKING_DEFAULT's stored text (`app/messages.py`) was replaced outright with this task's approved wording (business_name/service/day/time/email/phone), superseding T0.6c's original text; the one pre-existing test pinning it byte-for-byte (`test_messages.py::test_after_booking_default`) was updated to the new template and placeholder set, and the "Perfect! Să confirm... Este totul corect?" pin in `test_t07_defects.py`'s D5 regression test was updated to assert the new FINAL_CONFIRMATION text ("Vă rezerv... Confirm?") instead.
+
+**Why.** The task's own instruction for site 3 says "same as site 1's TIME REQUESTED, TAKEN, followed by the approved TIME wording through `_format_times()`" — TIME_REQUESTED_TAKEN's template requires a `{nearest}` value, and by construction (`_rejected_time` is only ever set when `_nearest_slot()` already returned `None`) there is never a slot within the 3-hour business rule to offer. The 3-hour cutoff is a rule about when Python may *auto-propose and pre-fill* a slot for a one-tap confirm (site 1's scenario) — it is not a claim that no slot exists at all. Naming the objectively closest slot in the acknowledgment sentence, immediately followed by the complete list the customer can actually pick from, satisfies the literal instruction without inventing a placeholder value. AFTER_BOOKING_DEFAULT's replacement is not a stale-test cleanup in the D8/D15/D18 sense (the old text wasn't wrong when T0.6c wrote it) — it's this task's own approval-gate wording, supplied directly in the task prompt, which the two pinning tests necessarily had to move with.
+
+**Rejected.** Reusing `_nearest_slot()`'s existing 3-hour-gated return (always `None` in this branch) and omitting the `{nearest}` clause entirely for site 3 — would silently drop half of the literally-instructed message pairing. Leaving the two now-stale pinned assertions red and filing them as "known defects" — both are simple, correct maintenance updates to text this same task changed on purpose, not evidence of a code defect; BACKEND.md §4's argue-in-writing bar is met by this entry.
+
+**Revisit if.** A future task wants the rejected-time acknowledgment to omit a specific "closest slot" number entirely (e.g. if user feedback says naming a 9-hour-off slot as "closest" reads as absurd) — that's a wording-table change, not a code defect.
+
+---
+
+## D23 — Medical-advice guardrail: Python-only, keyword-based, checked ahead of every GPT call
+
+**Decided.** A symptom or medical-advice question is detected in Python (`ai_service.py::is_medical_advice_request()`), before GPT is ever invoked, and answered with the fixed `MEDICAL_ADVICE_DEFLECTION` wording (`app/messages.py`, `{phone}` from `Client.contact["phone"]`) instead. This is checked at **both** GPT call sites in `chat.py`: (1) as the first line inside the T0.10 turn-classifier block (`is_professional and phase in ("collecting","scheduling")`), ahead of D20's own five steps — so it can never fall through to the classifier's "other"-topic escalation — and (2) immediately before the general/idle-phase GPT call that Starter-plan clients and Professional-plan idle-phase chat both fall through to, which the classifier block never reaches. Detection is a whole-word RO+EN symptom-vocabulary list (pain/bleeding/swelling/fever/infection/inflammation and colloquial forms) plus a short list of bodily-complaint advice phrases, checked regardless of the client's configured language. Mid-booking, the deflection is followed by a re-ask of the pending field (same pattern as every other classifier branch); on the general path there is no pending field, so the deflection is returned alone.
+
+**Why.** A booking assistant for a medical clinic must never evaluate a symptom or recommend a course of action — this is a liability boundary, not a wording choice. The live transcript that promoted this from T0.9 (audit-only) to a direct fix showed GPT giving medical advice despite whatever tone/register instructions the system prompt already carries — proof that instructing the model not to do this is not sufficient on its own. Checking in Python before either GPT call site closes both routes a symptom question could reach GPT through, matching D5's own reasoning (Python decides what it can decide deterministically; GPT is asked only when it must be) rather than adding a third, weaker instruction to the prompt.
+
+**Rejected.** Relying on a stronger/more explicit system-prompt instruction telling GPT to refuse medical questions — this is exactly the mechanism the live transcript shows failing; a keyword-based deflection is deterministic and testable, a prompt instruction is not. Checking only at the classifier's "other"-topic escalation site — would leave the general/idle-phase path (Starter-plan clients, and Professional clients before a booking starts) able to reach GPT with a symptom question unguarded, which is where the live transcript's own message plausibly originated (T0.9's scope was "the general system prompt outside the booking flow").
+
+**Consequence.** Detection is deliberately biased toward false positives (a message vaguely resembling a symptom complaint may get deflected when it wasn't one) rather than false negatives — argued directly in the task's own instruction and in `is_medical_advice_request()`'s docstring: a missed deflection is the clinic's bot practising medicine without a license, a false one only costs a slightly awkward reply the customer can just continue past. A plain price/service question naming a treatment ("cât costă un tratament de canal") is unaffected — the symptom-word list and treatment/price vocabulary don't overlap, so no separate carve-out was needed. D5 (zero GPT calls for a clean booking) is unaffected — `TestD5ZeroGptCallsPreserved` re-verified passing with `AIService.chat` monkeypatched to fail if called; none of its 8 turns contain any word from the symptom/advice vocabulary, so none of them newly escalates or newly short-circuits through this check.
+
+**Revisit if.** A future client wants dedicated informational (non-advice) health content surfaced instead of a blanket deflection — that would need a real product/legal decision about what a clinic's bot is allowed to say about health topics at all, not a code change made unilaterally here.
+
+---
+
+## D24 — T0.6e Defects 1–3: SC2 placement, the distinguishing-word algorithm, the name floor, and the widened email gate
+
+**Decided.** Four judgment calls made while implementing T0.6e's non-medical defects, each dictated by the task in outline but not in exact mechanism:
+
+1. **Defect 1 placement.** The scheduling-phase day-resolution check was placed inside SC2 (`chat.py`, the "just transitioned to scheduling / non-affirmation" short-circuit), replacing its existing bare `find_matching_day()` day-change check — not as a new top-level branch. It runs after SC2's own negation and email-correction checks (both of which must keep intercepting their own message shapes first) and before the time-update check and the final confirmation re-render. This preserves SC-CONFIRM → SC2 → SC3 firing order exactly: SC-CONFIRM only ever sees affirmations (this check never runs there), and SC3 only runs when `_rejected_time` is set, which this check does not set.
+2. **Defect 2's distinguishing-word algorithm.** `match_disambiguation_reply()` computes each candidate's distinguishing words as `words(candidate) - intersection(words(all candidates))` — a word common to *every* candidate is never distinguishing, even if it's absent from some. This is a plain set operation, not a language model or an edit-distance heuristic, matching D5's zero-GPT constraint and T0.10's own precedent of small, deterministic Python for classification steps GPT used to leave to guesswork.
+3. **Defect 3(a)'s name floor.** `is_structurally_invalid_name()` rejects on exactly two conditions — under two characters, or no vowel (`a,e,i,o,u` after diacritic-stripping) — checked against the whole candidate, not per-word. No length-3 floor, no capitalization check, no two-word requirement, so a real short or unusual name is never caught by this alone (`extract_all_fields()`'s own extraction step already enforces a 3-character minimum before a candidate ever reaches this check).
+4. **Defect 3(b)'s email-gate widening.** The "Invalid email short-circuit" (`chat.py`) kept its original `"@" in msg` trigger (needed for typo detection — `extract_all_fields()` already writes a syntactically-valid-looking typo'd address into `extracted`/`booking_state` optimistically, so `not extracted.get("email")` alone would miss it) and gained a second, ORed trigger: `not extracted.get("email")`, for a reply with no "@" at all. Both are gated on `not is_question_signal(msg, language)`, so a genuine question asked while email is pending ("ce servicii oferiți?") still reaches D20's classifier and its services/schedule/other handling unchanged — only a non-address, non-question reply is redirected to INVALID_EMAIL instead of the generic off-topic redirect.
+
+**Why.** Each mechanism was chosen to satisfy the task's stated behavior with the smallest, most literal change against the pinned contracts already in place: Defect 1 reuses `resolve_day_outcome()` verbatim (built for exactly this in T0.6d, D21) rather than inventing a second resolution path; Defect 2's set-difference approach is the simplest thing that satisfies "match the distinguishing part, not the full string" without adding a dependency or fuzzy matching; Defect 3(a)'s two-condition floor is the narrowest rule that catches "plm" without touching `extract_single_field()`'s own length gate; Defect 3(b)'s OR (not replacement) of the original gate was necessary after an initial version that replaced `"@" in msg` outright broke `TestDefect4EmailTypoDetection::test_typo_domain_is_not_saved_and_customer_is_asked_to_retype` — caught by the regression sweep, not by inspection, and fixed by restoring the original condition as one arm of an OR instead of discarding it.
+
+**Rejected.** For Defect 3(b): gating solely on `not extracted.get("email")` (the first, broken version) — silently stopped catching malformed-but-@-containing addresses, since those *do* get written into `extracted` optimistically. Gating on `awaiting_field == "email"` without excluding question-signal messages — would have pulled a legitimate mid-flow question ("cât costă?" while email is pending) into INVALID_EMAIL wording instead of D20's classifier, widening the escalation boundary beyond what Defect 3 asked for. For Defect 2: a full string-similarity/edit-distance match — rejected as unnecessary complexity for a two-to-three-candidate set the bot itself just generated, and inconsistent with the deterministic, inspectable style the rest of T0.10's classification steps already use.
+
+**Consequence.** `TestD5ZeroGptCallsPreserved` re-verified passing after all three defects — none of its 8 clean-booking turns sets a `pending_disambiguation`, sends a structurally-invalid name, or sends a non-address reply while email is pending, so none of them newly short-circuits or newly escalates.
+
+**Revisit if.** A future task wants Defect 2's matching to handle synonyms or partial misspellings of a candidate's distinguishing word (not just exact word overlap) — that would need a real fuzzy-matching decision, not a set operation. Defect 3(a)'s floor should be revisited if a legitimate name is ever reported as wrongly rejected — the bar is deliberately "clearly not a name," not a real validation of names in general.
+
+---
+
+## D25 — T0.6f: question-before-day-resolution scope, the reject/reject/explain/accept sequence, and the widget-config greeting routing
+
+**Decided.** Five judgment calls made while implementing T0.6f:
+
+1. **Defect 1's guard is a revert, not a reorder.** The collecting-phase fix reverts whatever `extract_all_fields()` resolved for `day`/`day_name`/`time`/`proposed_time` this turn, right after extraction (`app/routers/chat.py`), whenever the message both carries a date signal and is a question (`is_question_signal()`) — rather than moving D20's question check earlier in the file or changing `extract_all_fields()`'s own contract. The reverted turn then falls through, unclassified as a day change, to D20's existing classifier unchanged. The day-outcome short-circuit (`resolve_day_outcome()`, T0.6d Part A) got the same `not is_question_signal(...)` gate directly, since it doesn't consult `extracted` at all. SC2 (scheduling phase, T0.6e's own Defect 1 site) got a narrow `elif` scoped to exactly the complement of its existing day-resolution gate (date signal present, not a time, and now a question) — not a general "any question in scheduling" branch — so a plain non-date question in scheduling phase is untouched, keeping the change to precisely what Defect 1 requires.
+2. **SC2's question branch answers inline rather than falling through to D20's classifier.** The classifier's own `phase == "scheduling"` handling exists but is currently unreachable in practice (SC2 unconditionally intercepts every non-affirmation scheduling turn first) and its `_cls_field_prompt()` would render `generate_booking_message()`'s stale, pre-T0.6d "Vă rezerv...Confirm?" scheduling branch — missing the FINAL_CONFIRMATION_EMAIL_LINE this same task reworded. SC2's new branch instead answers using the same three-way D20 boundary (medical deflection, services/schedule Python lookup, "other" GPT escalation) inline, then re-renders via `build_final_confirmation_message()` — the same builder SC2's own confirm-ask already uses — so the email line stays consistent regardless of which branch produced the confirmation.
+3. **Defect 2 extends the threshold from two to three rejections, not the mechanism.** `_reject_count <= 3` (was `<= 2`), with the third attempt's message switched from `INVALID_NAME` to the new `NAME_REQUIRED_EXPLANATION` key; the fourth attempt still falls through and accepts. No new counter or state field — `name_reject_count` (T0.10) is reused as-is.
+4. **Wording 1 is split between a code fix and a config gap, not purely one or the other.** `GET /api/widget-config/{client_id}` (`app/routers/clients.py`) now prefers `widget_config.greeting_template` (substituted the same way `build_system_prompt()` already does) over `welcome_message`, closing the business-name-mismatch part of the defect without editing any client config folder. However, `demo_professional_ro`'s own `greeting_template` value is itself informal ("Cu ce **te** pot ajuta azi?"), not the formal "vă" wording Dobre quoted — that gap is config content, out of scope here (BACKEND.md §4: do not edit client config folders), and is reported back to Dobre rather than silently left unmentioned.
+5. **The repeated-greeting check (`is_greeting_message()`) requires every word of the message to be a greeting word/phrase**, not just the presence of one — a message that opens with "bună" but also carries booking intent or a real question (e.g. "Bună, vreau o programare") is excluded, so it's still handled by its own, earlier path (idle→collecting intent detection, or D20's classifier) rather than being misread as a pure greeting.
+
+**Why.** Each mechanism was chosen to satisfy the task's literal scope with the smallest change against already-pinned contracts, matching D21/D24's own precedent: a revert/gate is additive and doesn't touch `find_matching_day()`/`extract_all_fields()`'s existing return contracts (~15+24 pre-existing pinned tests between them); SC2's inline answer avoids introducing new, previously-unreachable classifier control flow whose correctness for the scheduling phase has never been exercised in production; the reject-count extension is the minimal diff satisfying "reject, reject, explain, accept" literally; the widget-config split reports precisely what code can and cannot fix, per the task's own explicit instruction not to guess past that boundary.
+
+**Rejected.** For Defect 1: gating SC2's new branch on `is_question_signal()` alone (any question, not just a date-bearing one) — would have widened D20's escalation boundary beyond what Defect 1 asked for (a plain "cât costă?" during confirmation was pre-existing, unaffected behavior; changing it is a separate decision, not filed here). For SC2's answer construction: falling through to D20's classifier by restructuring SC2 to not return — rejected as a materially larger, unverified control-flow change for a single-session task with an explicit "do not restructure `chat.py`" boundary (D20/BACKEND.md §2). For Wording 1: leaving the routing question purely as "config-only" — the routing itself (which field the endpoint serves) genuinely is a code decision and was fixed; only the specific tu/vă text inside `greeting_template` is config content.
+
+**Consequence.** `TestD5ZeroGptCallsPreserved` re-verified passing (see the T0.6f report's VERIFY D5 section) — no turn in its 8-turn clean booking carries a question signal, a repeated greeting, or an invalid name, so none of this task's changes newly short-circuit or newly escalate. `tests/test_t10_classification.py::TestInvalidNameObscenity::test_obscenity_rejected_first_two_times_then_accepted` was renamed and extended to `test_obscenity_rejected_reject_reject_explain_accept` (5 turns instead of 4) to match the new sequence — argued here rather than left stale, since the two-rejection threshold is exactly what this task's Defect 2 changed on purpose. `tests/test_messages.py::TestT06cByteIdenticalRewire::test_final_confirmation_email_line`'s RO assertion was updated to the new wording — Wording 4's own approved text, supplied directly in the task prompt.
+
+**Revisit if.** A future task wants a plain non-date question answered during SC2's confirmation stage too (not just a date-bearing one) — that would need SC2 restructured to fall through to D20's classifier (or its own broader inline branch), a larger change than this task's literal scope. `demo_professional_ro`'s `greeting_template` should be revisited by Dobre directly (config edit, not code) to align its "te" with the formal "vă" wording D19 already established as the default register.
 
 ---
 

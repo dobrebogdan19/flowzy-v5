@@ -8,15 +8,19 @@ them — this module only stores and looks up text, it does not render it.
 
 This module does NOT yet cover every customer-facing string in the repo.
 See docs/BACKEND-STATE.md's Session 9 (T0.6c) log entry for the full
-Phase 1 inventory and exactly which sites were moved here versus left in
-place. In particular:
-  - Several existing call sites still build near-duplicate text inline
-    (e.g. four different "time taken" wordings, seven hand-rolled
-    "what time on {day}" constructions, five "Cum te cheamă?" literals).
-    Unifying those is T0.6d's job — a wording decision, not a mechanical
-    move — so they were left untouched. Two of this module's keys
-    (TIME_REQUESTED_TAKEN, FINAL_CONFIRMATION) exist for T0.6d to wire up
-    but are not called from anywhere yet.
+Phase 1 inventory, and Session 14 (T0.6d) for which of the divergent sites
+it catalogued were unified this session. In particular:
+  - T0.6d (Session 14) rewired the four divergent-wording sites T0.6c left
+    untouched (nearest-slot-proposed, day-change, rejected-time, and the
+    SC2/SC3 final-confirmation-ask pair) to TIME_REQUESTED_TAKEN,
+    DAY_CHANGED_ACK + ASK_TIME_WITH_SLOTS, and FINAL_CONFIRMATION +
+    FINAL_CONFIRMATION_EMAIL_LINE respectively, and added the five
+    DAY_REQUESTED_FULL/DAY_OUTSIDE_WORKING_HOURS/DAY_IN_THE_PAST/
+    DAY_NOT_UNDERSTOOD/DAY_BEYOND_WINDOW outcomes' first real call site
+    (app/services/ai_service.py::resolve_day_outcome() +
+    build_day_outcome_message(), wired in app/routers/chat.py). The
+    "Cum te cheamă?" literals (Universal name re-ask) still have no
+    approved equivalent and remain untouched — see BACKEND-STATE.md.
   - A handful of sites are unreachable dead code (downstream of a GPT
     call that structurally cannot happen while phase is
     collecting/scheduling — see Session 7 and Session 9's Findings) and
@@ -80,8 +84,17 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "en": "Alright! If you'd like to make a new appointment, just let me know.",
     },
     "AFTER_BOOKING_DEFAULT": {
-        "ro": "✅ Gata, {name}! Te așteptăm pentru {service} pe {day} la ora {time}. Vei primi un email cu detaliile!",
-        "en": "Appointment confirmed! See you for {service} on {day} at {time}. You'll receive a confirmation email!",
+        "ro": "Gata, sunteți programat la {business_name}: {service}, {day} la {time}. Confirmarea a plecat pe {email}. Dacă doriți să reprogramați sau să modificați ceva, sunați la {phone}.",
+        "en": "Done — you are booked at {business_name}: {service}, {day} at {time}. The confirmation has been sent to {email}. To reschedule or change anything, please call {phone}.",
+    },
+    # T0.6d: appended to a CLIENT'S OWN configured confirmation_message when
+    # that template has no {phone} placeholder of its own — D10 requires the
+    # phone number regardless of which template rendered. Same clause as
+    # AFTER_BOOKING_DEFAULT's own closing sentence, kept as its own key so it
+    # can be appended standalone.
+    "AFTER_BOOKING_PHONE_LINE": {
+        "ro": "Dacă doriți să reprogramați sau să modificați ceva, sunați la {phone}.",
+        "en": "To reschedule or change anything, please call {phone}.",
     },
 
     # ── Booking flow: session/limit/error messages. ──
@@ -192,6 +205,10 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "ro": "Nu am înțeles ziua. Îmi puteți spune data sau ziua săptămânii?",
         "en": "I did not catch the day. Could you give me the date or the weekday?",
     },
+    "DAY_BEYOND_WINDOW": {
+        "ro": "Momentan pot face programări doar până pe {last_day}. Pentru o dată mai îndepărtată, sunați la {phone}.",
+        "en": "I can currently book up to {last_day}. For a later date, please call {phone}.",
+    },
     "EMAIL_CHANGED_MID_FLOW": {
         "ro": "Am notat noul email: {email}.",
         "en": "Noted, new email: {email}.",
@@ -236,6 +253,45 @@ MESSAGES: Dict[str, Dict[str, str]] = {
     "FINAL_CONFIRMATION": {
         "ro": "Vă rezerv {service} {day} la {time}, pe numele {name}. Confirm?",
         "en": "I will book {service} on {day} at {time}, under {name}. Shall I confirm?",
+    },
+    # Approved by Dobre alongside FINAL_CONFIRMATION — the wording table's own
+    # line has no email placeholder, but the customer needs to see the address
+    # before confirming, so it's appended as its own sentence.
+    "FINAL_CONFIRMATION_EMAIL_LINE": {
+        "ro": "Confirmarea va fi trimisă pe {email}.",
+        "en": "The confirmation will be sent to {email}.",
+    },
+    # Day-change acknowledgment, formal register, paired with ASK_TIME_WITH_SLOTS
+    # for the actual time question (T0.6d Part B site 2).
+    "DAY_CHANGED_ACK": {
+        "ro": "Am schimbat ziua.",
+        "en": "Day changed.",
+    },
+
+    # ── T0.6e: medical-advice guardrail. GPT must never be asked to answer a
+    #    symptom/medical-advice question — this is a liability boundary, not a
+    #    wording choice. See BACKEND-DECISIONS.md D23. ──
+
+    "MEDICAL_ADVICE_DEFLECTION": {
+        "ro": "Nu pot oferi sfaturi medicale. Pentru orice problemă de sănătate, sunați la {phone} și vorbiți cu un medic.",
+        "en": "I cannot give medical advice. For any health concern, please call {phone} and speak with a doctor.",
+    },
+
+    # ── T0.6f Wording 2: a repeated greeting mid-conversation (no booking in
+    #    progress) must not echo the same greeting sentence verbatim. ──
+
+    "REPEATED_GREETING": {
+        "ro": "Spuneți-mi cu ce vă pot ajuta.",
+        "en": "Tell me how I can help.",
+    },
+
+    # ── T0.6f Defect 2: name rejection loop's third attempt — explains why a
+    #    full name is needed instead of accepting silently. Reject, reject,
+    #    explain, accept. ──
+
+    "NAME_REQUIRED_EXPLANATION": {
+        "ro": "Am nevoie de numele dumneavoastră complet pentru programare. Îl puteți scrie?",
+        "en": "I need your full name for the booking. Could you write it?",
     },
 }
 

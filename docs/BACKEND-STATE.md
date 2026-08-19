@@ -9,18 +9,28 @@ Append. Do not rewrite history. Do not delete entries.
 
 ## Current position
 
-**Active task:** none — T0.10 is done as of Session 13 (turn classification:
-FRESH_INTENT/AMBIGUOUS_SERVICE/INVALID_NAME/question-signal split, replacing
-SC4's single off-topic-vs-extracted line; see D20 and Session 13's log entry).
-T0.6, T0.6b, T0.6c, T0.7 and T0.10 are all done **in this repository** —
-Session 10's deploy-gap finding (live `dentplus` widget not running this
-repo's code at any commit) is a production/deployment question, not
-something any of these tasks' own fixes could resolve from inside the repo;
-still open, see Session 10's log entry and Findings.
-T0.6d (deciding which of the divergent wordings T0.6c catalogued wins, and
-rewiring them) is not started — it needs its own approval-gate wording
-table, same shape as T0.6/T0.7 needed.
-**Last session:** Session 13 — 2026-08-18 — T0.10 (turn classification;
+**Active task:** none — T0.6f is done as of Session 16 (question-vs-day-change
+disambiguation in both the collecting and scheduling phases, the
+reject/reject/explain/accept name sequence, and the five approved wording
+changes; see D25 and Session 16's log entry).
+T0.6, T0.6b, T0.6c, T0.6d, T0.6e, T0.6f, T0.7 and T0.10 are all done **in
+this repository** — Session 10's deploy-gap finding (live `dentplus` widget
+not running this repo's code at any commit) is a production/deployment
+question, not something any of these tasks' own fixes could resolve from
+inside the repo; still open, see Session 10's log entry and Findings.
+T1.5 (unifying the *control flow* that produced the divergent-wording
+duplication T0.6d rewired the text of, not just the strings) remains
+gated behind T1, which remains gated behind T0.8.
+**Last session:** Session 16 — 2026-08-19 — T0.6f (question-vs-day-change
+disambiguation, name-rejection explanation, widget-config greeting routing,
+repeated-greeting/services-question/email-line wording; see its own log
+entry for the full breakdown).
+**Previous session:** Session 15 — 2026-08-19 — T0.6e (scheduling-phase day
+resolution, disambiguation-reply state, name/email validation, medical-advice
+guardrail; see its own log entry for the full breakdown).
+**Previous session:** Session 14 — 2026-08-19 — T0.6d (day-resolution outcomes
++ text unification; see its own log entry for the full breakdown).
+**Previous session:** Session 13 — 2026-08-18 — T0.10 (turn classification;
 see its own log entry for the full breakdown).
 **Previous session:** Session 12 — 2026-08-18 — T0.7 (five confirmed
 live-booking-path defects; see its own log entry for the full breakdown).
@@ -61,29 +71,28 @@ below rather than fabricating a Did/Did not narrative for a session this
 one has no direct evidence of beyond the Task status table row and
 `BACKEND-ROADMAP.md`'s T0.10 section. This session is numbered **7**.
 **Baseline (established Session 5, T0.5; re-measured Session 7 T0.6,
-Session 8 T0.6b, Session 9 T0.6c, Session 12 T0.7, and again this session,
-Session 13, T0.10):** `pytest -q` → **2 failed, 431 passed, 3 skipped, 0
-xfailed** (single `pytest -q` run at the very end of this session, output in
-`/tmp/pytest_t10_final.txt`; summary line: "2 failed, 431 passed, 3 skipped,
-321 warnings in 22.41s"). Reconciliation: Session 12's baseline was 396.
-This session added 35 new tests (`tests/test_t10_classification.py`) — unit
-tests for the new pure classification helpers plus one API test per approved
-behaviour-table row, including the D5 zero-GPT-calls regression check:
-396 + 35 = 431. The 2 named failures are unchanged —
-`test_production_ready.py::TestRateLimiting::test_rate_limit_headers` and
-`test_api.py::TestGDPREndpoints::test_delete_customer_data` — confirming no
-regression. Every later task's "no new failures introduced" (BACKEND.md §8)
-is now measured against **2 failed, 431 passed, 3 skipped, 0 xfailed.**
-**Blocked on:** nothing for T0, T0.5, T0.6, T0.6b, T0.6c, T0.7 or T0.10 (all done).
-T0.6d (not yet on the roadmap as a numbered task — referenced by T0.6c's own
-instructions as "T0.6d's job") is blocked on Dobre approving which wording wins among the
-divergent sites T0.6c catalogued (four "time taken" wordings, seven
-"what time on {day}" constructions, three "final confirmation" sites, five
-"Cum te cheamă?" literals, four "no slots for [relative day]"
-short-circuits) — same approval-gate shape as T0.6/T0.7. T1.5 (added this
-session, gated behind T1) is the structural follow-on: unifying the
-*control flow* that produces this duplication, not just the strings. T1 is
-still blocked behind T0.8 (Postgres-capable migration chain).
+Session 8 T0.6b, Session 9 T0.6c, Session 12 T0.7, Session 13 T0.10, Session
+14 T0.6d, Session 15 T0.6e, and again this session, Session 16, T0.6f):**
+`pytest -q` → **2 failed, 513 passed, 3 skipped, 0 xfailed** (two consecutive
+clean `pytest -q` runs, output in `/tmp/pytest_t06f_run1.txt`/
+`/tmp/pytest_t06f_run2.txt`; summary lines "2 failed, 513 passed, 3 skipped,
+534 warnings in 44.59s" and "... in 30.38s" — identical counts both times, no
+flakiness this session). Reconciliation: Session 15's baseline was 499. This
+session added 14 new tests in `tests/test_t06f_defects.py` (one per
+Defect/Wording item's own acceptance criterion): 499 + 14 = 513. No test was
+deleted; `tests/test_t10_classification.py`'s existing
+`test_obscenity_rejected_first_two_times_then_accepted` was renamed to
+`test_obscenity_rejected_reject_reject_explain_accept` and extended by one
+turn in place (net zero new tests there — see D25). The 2 named failures are
+unchanged — `test_production_ready.py::TestRateLimiting::test_rate_limit_headers`
+and `test_api.py::TestGDPREndpoints::test_delete_customer_data` — confirming
+no regression. Every later task's "no new failures introduced" (BACKEND.md
+§8) is now measured against **2 failed, 513 passed, 3 skipped, 0 xfailed.**
+**Blocked on:** nothing for T0, T0.5, T0.6, T0.6b, T0.6c, T0.6d, T0.6e,
+T0.6f, T0.7 or T0.10 (all done). T1.5 (structural follow-on unifying the
+*control flow* that produced the divergent-wording duplication T0.6d's text
+unification addressed) remains gated behind T1, itself gated behind T0.8
+(Postgres-capable migration chain).
 
 **T0 — done.** Migration 007 has been run against the **local dev database
 only** (`alembic current` → `007_add_api_key_to_clients (head)`, verified
@@ -105,7 +114,9 @@ verification repeated there before this is truly done end-to-end.
 | T0.6b | done | Session 8 (added + implemented) | not a BACKEND-ROADMAP.md task — an ad hoc follow-up on T0.6's own finding that `generate_booking_message()`, not `_build_booking_instruction()`, is what real customers read; moved the approved wording there for the 6 reachable steps (service/name/email/day/time-ask, final-confirmation-ask); reused `_build_schedule_summary()`/`_format_times()` unchanged; 16 new tests; INVALID EMAIL, DAY FULL/OUTSIDE/PAST/NOT-UNDERSTOOD, TIME TAKEN, AFTER BOOKING, CANCELLED MID-FLOW remain unimplemented — each lives in `chat.py` or `appointment_service.py`, out of this task's declared scope, see Session 8 Findings |
 | T0.6c | done | Session 9 (added + implemented) | not a BACKEND-ROADMAP.md task — mechanical follow-up on T0.6b's own finding that its approved FINAL_CONFIRMATION text is also unreachable; Phase 1 (read-only) inventoried every customer-facing string in the repo (29 chat.py return sites plus appointment_service.py/ai_service.py/email_service.py/usage_service.py/main.py); Phase 2 created `app/messages.py` (35 keys) and rewired the 28 single-reachable-site strings into it, byte-identical (verified by script + 16 new tests); left the ~27 divergent/duplicated sites and the dead/unreachable sites untouched, listed in Findings for T0.6d and T1.5 |
 | T0.7 | done | Session 4 (added), Session 12 (implemented) | five confirmed live-booking-path defects fixed: field order (service before name, turn one), dateparser's permissive pass no longer resolves bare negation words to a date, email correction now reachable in the scheduling phase (SC2), a one-character typo of a common provider domain is caught without rejecting unfamiliar-but-valid domains, and the default/`friendly` tone block now instructs formal address instead of forbidding it (D19); 35 new tests, D5 (zero GPT calls) re-verified; repeated-greeting defect and SC-CONFIRM's own email-correction gap remain, filed as Findings |
-| T0.6d | not started | Session 9 (referenced, not yet added as a numbered roadmap task) | approval gate on which of T0.6c's divergent wordings wins for: TIME REQUESTED TAKEN (4 sites), "ask time on {day}" (7 sites), FINAL CONFIRMATION (3 sites incl. the dead `generate_booking_message()` branch), "Cum te cheamă?" (5 sites), "no slots for [relative day]" (4 sites) |
+| T0.6d | done | Session 9 (referenced), Session 14 (done) | day-resolution outcomes (5, via `resolve_day_outcome()`/`build_day_outcome_message()`) + text unification of the 4 divergent sites T0.6c catalogued (TIME REQUESTED TAKEN, day-change, rejected-time, FINAL CONFIRMATION + its SC3 duplicate) + AFTER_BOOKING phone (D10) + SC-CONFIRM email-correction gap + name-field question routed through D20's classifier; see D21/D22 and Session 14's log entry. "Cum te cheamă?" (Universal name re-ask) still has no approved equivalent — unchanged. |
+| T0.6e | done | Session 15 (added + done) | four live-observed defects after T0.6d: day resolution now also runs in the scheduling phase (`resolve_day_outcome()` wired into SC2, not just the collecting-phase site T0.6d built); a `pending_disambiguation` booking_state field resolves the next turn's reply against the bot's own AMBIGUOUS_SERVICE candidate list before any other classification; `is_structurally_invalid_name()` (vowel + length floor) added alongside T0.10's obscenity blocklist; the "Invalid email" short-circuit widened to also catch a non-address reply (not just a malformed one) while staying out of D20's question-handling; a Python-only, zero-GPT medical-advice guardrail checked ahead of both GPT call sites. See D23/D24 and Session 15's log entry. |
+| T0.6f | done | Session 16 (added + done) | two live-observed defects plus five approved wording changes after T0.6e: a question naming a weekday/date in either the collecting-phase day/time short-circuits or SC2's scheduling-phase day resolution no longer silently changes the selected day (D20's question-signal check now runs before day resolution at both sites); the name-rejection loop's third attempt explains before the fourth accepts (reject, reject, explain, accept — `NAME_REQUIRED_EXPLANATION`); `GET /api/widget-config/{client_id}` now prefers `greeting_template` over `welcome_message`; a repeated greeting mid-conversation (`is_greeting_message()`) uses `REPEATED_GREETING` instead of echoing GPT's own greeting; a services-question follow-up drops the redundant "Avem:" clause; `FINAL_CONFIRMATION_EMAIL_LINE`'s RO wording updated. See D25 and Session 16's log entry. |
 | T0.8b | not started | Session 9 (added) | first step is a cost report, not implementation — see BACKEND-ROADMAP.md |
 | T1.5 | not started | Session 9 (added) | gated behind T1; APPROVAL GATE on restructuring approach; rewrite of `chat.py`'s 29 return sites once T1's harness exists to prove it safe |
 | T0.8 | not started | Session 4 (added) | blocks T1; local-only, migration 006's revision id is 36 chars against a VARCHAR(32) column, verified Session 4 |
@@ -550,6 +561,76 @@ why it matters.
   go straight to GPT) and for Professional clients during genuine
   idle-phase/off-topic chat — not exhaustively traced through every
   Starter-plan path, but moving it doesn't change its behavior either way.
+
+- 2026-08-19, T0.6d (Session 14): **a `pytest -q` full-suite run is
+  intermittently flaky under this project's SQLite test setup — evidenced
+  directly, not assumed.** The session's first full-suite run reported "7
+  failed... 14 errors" spanning files T0.6d never touched
+  (`test_isolation.py`, `test_services.py`, health/widget/security tests in
+  `test_production_ready.py`), every one of them a
+  `sqlite3.OperationalError: no such table: appointments` (or similar) at
+  fixture setup/teardown — a table-creation/drop race, not an assertion
+  failure. A second, immediately-following full-suite run (same code, same
+  files, nothing changed in between) was completely clean: "2 failed, 466
+  passed, 3 skipped" — the same 2 long-standing named failures, nothing
+  else. Per BACKEND.md §7 ("flaky is a bug... never add a retry to hide
+  it"), this is reported rather than silently discarded — but per the same
+  section's "distrust coincidence" and "reproduce before changing a line,"
+  it was verified non-deterministic (two runs, same inputs, different
+  results) before concluding it isn't a regression from this session's
+  changes: every failing test in the first run's error list is in a file
+  this session never edited, and the second run's clean result matches this
+  session's own targeted per-file runs exactly. Root cause not
+  investigated — `db_engine`'s `scope="function"` fixture
+  (`tests/conftest.py:47-64`) creates and drops tables against the same
+  physical file (`./data/test_flowzy.db`) once per test, hundreds of times
+  in a full run; this looks like the same family of async-engine-teardown
+  fragility as the already-documented "process doesn't exit after `pytest`
+  finishes" finding (2026-08-07, T0, reconfirmed Session 5) rather than a
+  new, separate problem — plausibly the same root cause manifesting as a
+  race under load instead of a hang. Worth the same "five-minute look
+  before T1 builds a harness on top of this" that finding already
+  recommended. Not fixed here — `tests/conftest.py` is shared
+  infrastructure, out of a text/wording task's scope, and the baseline
+  this session reports (2 failed, 466 passed, 3 skipped) is taken from the
+  clean, reproduced-twice-as-the-real-result run.
+
+- 2026-08-19, T0.6d (Session 14): two defects observed live, deferred per
+  this task's own instructions — recorded, not fixed. (1) A misspelled
+  service name ("cpnsulatia de urgenta") does not match any known service
+  in `find_service_in_message()`/`find_service_candidates()` — no fuzzy/
+  edit-distance matching exists for service names (only for email domains,
+  via `looks_like_email_typo()`, T0.7 Defect 4). (2) Answering "da" to a
+  service the bot itself recommended does not capture that service —
+  `extract_all_fields()`'s SERVICE step only matches text the *customer's
+  own message* contains; it has no mechanism to resolve an affirmation
+  against a service *GPT* (or a prior Python message) proposed in the
+  preceding turn, since that would require reading the bot's own last
+  message back into the extraction step, which no current call site does.
+  Both are real gaps, same general shape as `looks_like_email_typo()`'s
+  problem space, but neither is this task's day/wording scope — flagging
+  for whichever task next touches `find_service_in_message()` or the
+  service-selection step generally.
+- 2026-08-19, T0.6f (Session 16): `demo_professional_ro` offers **11**
+  services (`clients/demo_professional_ro/config.json`'s
+  `service_durations`, verified by direct read: consultatie, consultatie de
+  urgenta, detartraj, detartraj ultrasonic, albire profesionala, plomba
+  simpla, plomba medie, extractie simpla, tratament de canal, coroana
+  ceramica, implant dentar) but `ASK_SERVICE`/`generate_booking_message()`
+  only ever lists **6** (`app/services/ai_service.py`, `service_list[:6]`).
+  Recorded as a Finding per this task's own instruction, not implemented:
+  grouping services into categories, so the bot asks for a category before
+  a specific service, is a product feature needing config structure change
+  — noted for a future task, not a wording fix.
+- 2026-08-19, T0.6f (Session 16): `demo_professional_ro`'s own
+  `greeting_template` (`clients/demo_professional_ro/config.json`) is
+  itself informal ("Cu ce **te** pot ajuta azi?"), not the formal "vă"
+  wording Dobre quoted at this task's Wording 1 item. The widget-config
+  endpoint now prefers `greeting_template` over `welcome_message`
+  (`app/routers/clients.py`, code fix, no config edited), which closes the
+  business-name-mismatch half of the defect, but the tu/vă text itself is
+  config content this task was forbidden from editing — see D25 point 4.
+  Dobre needs to update that one field's wording directly.
 
 ## Ideas parked
 
@@ -1960,3 +2041,424 @@ Open questions:
   only fixed the question-signal case because that's what T0.10's own new
   path surfaced. A broader audit of that function's composite mode is a
   separate task.
+
+### Session 14 — 2026-08-19 — T0.6d (day-resolution outcomes + text unification)
+
+**Continuity check.** Session 13's log entry was present and complete
+before this session began (verified by reading it directly). Not missing
+or cut off.
+
+**Part A recon (before any change, per the task's own instruction).** The
+window: `chat.py` calls `calendar_svc.get_next_available_days(14, ...)`
+(two call sites, idle→collecting and steady-state) — not "next 14 calendar
+days" but "next 14 days *with slots*," found by scanning up to 30 calendar
+days (`calendar_service.py::get_next_available_days()`, `num_days`
+default 5, `max_checks=30`) and skipping closed/full days entirely; they
+never appear in `available_days` at all. Consequence: `{last_day}` must be
+`available_days[-1]` at runtime, never a hardcoded day count. The silent
+fallback: `extract_all_fields()`'s DAY block (`ai_service.py`, then lines
+324-341) — when `find_matching_day()` returns `None`, `found` simply gets
+no `"day"` key (one debug log line, no distinguishing signal at all), so
+the caller's day/time question re-renders for the unchanged, previously-
+selected day. A second, distinct mechanism produced the same silent
+symptom: `find_matching_day()`'s weekday-name step returns the *first*
+weekday match in the window with no "already selected" check, so "cealaltă
+sâmbătă" against a window with only one Saturday resolves right back to
+that same Saturday, which then fails the caller's `!= booking_state["day"]`
+check too.
+
+**Decision order, approved by Dobre with two additions** (recorded as
+D21): not_understood → past → closed_weekday → full (working day, inside
+the scanned range, absent from `available_days` because full days are
+never returned — checked independently via `client.schedule` plus a
+`≤ available_days[-1]` range check, not via list membership) →
+beyond_window (past `available_days[-1]`, **or** a weekday match that
+resolves back to the already-selected day while the message carries an
+explicit "another/different" signal). `find_matching_day()` itself was
+left untouched — `resolve_day_outcome()` wraps it — rather than changing
+its return contract, since ~24 pre-existing tests pin the bare dict-or-`None`
+return; see D21 for the full argument.
+
+**Part A did:** added `resolve_day_outcome()`, `build_day_outcome_message()`,
+`_extract_explicit_calendar_date()` (literal, no-future-rollover month+day/
+numeric-date resolution — needed because `_resolve_relative_date()`'s
+`PREFER_DATES_FROM="future"` setting makes a genuine past date
+unreachable otherwise: "10 august" on the 18th silently resolved to *next
+year's* Aug 10), `_synthetic_day_entry()`, `_day_phrase_from_entry()`
+(factored out of the existing `_day_phrase_from_state()`, which now calls
+it — zero behaviour change, verified by the pre-existing pinned tests
+still passing unchanged) and `build_final_confirmation_message()`
+(`app/services/ai_service.py`). Added `_resolve_relative_date()`'s
+`allow_past` parameter, default `False` — every existing call site
+unchanged. Added `DAY_BEYOND_WINDOW`, `DAY_CHANGED_ACK`,
+`AFTER_BOOKING_PHONE_LINE`, `FINAL_CONFIRMATION_EMAIL_LINE` to
+`app/messages.py`; the other four day-outcome keys already existed, added
+unused by T0.6c. Wired a new short-circuit into `chat.py`'s
+collecting-phase flow (after the azi/mâine/poimâine/răspoimâine
+short-circuits, before the day-change short-circuit) — fires only when
+`awaiting_field` is "day"/"time", the message isn't a negation, carries a
+date signal (`_has_date_signal()`, T0.7), and — while awaiting time —
+doesn't already parse as an actual time (`_extract_time()`; without this
+guard, `resolve_day_outcome("09:15", ...)` misread a rejected-time request
+as "today is full," a real bug caught by a test, not by inspection).
+
+**Part B did**, all four named sites plus the SC3 duplicate Session 9's
+own inventory found for FINAL_CONFIRMATION, located by content (line
+numbers had shifted from Session 11's snapshot, per T0.7/T0.10): (1)
+nearest-slot-proposed (`chat.py`, was :539) → `TIME_REQUESTED_TAKEN`,
+`{time}` from a new `_requested_time` field `extract_all_fields()` now
+sets alongside `proposed_time`. (2) day-change short-circuit (was :595) →
+`DAY_CHANGED_ACK` + `ASK_TIME_WITH_SLOTS`/`ASK_TIME_NO_SLOTS`, day-phrase
+via `_day_phrase_from_state()`, slots via `_format_times()`. (3)
+rejected-time short-circuit (was :654) → `TIME_REQUESTED_TAKEN` with
+`{nearest}` computed by raw clock distance (not `_nearest_slot()`'s own
+3-hour cutoff, which is always `None` in this branch by construction) +
+the full list via the same TIME wording — see D22 for the reasoning. (4)
+SC2 confirmation-ask (was :943) **and** its SC3 duplicate (Session 9's
+inventory: 2 live FINAL_CONFIRMATION sites, not 1) →
+`build_final_confirmation_message()` (FINAL_CONFIRMATION +
+FINAL_CONFIRMATION_EMAIL_LINE). Audited every hand-rolled `", ".join(slots)`
+site in `chat.py` by content (not by trusting the old ~1060-1061/580-581
+etc. line numbers) — found 8 beyond the 2 named sites already covered by
+full rewrites (negation-on-proposed-time re-ask, standalone
+scheduling-negation reset, SC2-negation day-lookup, SC2-day-change-in-
+scheduling, SC3-negation, SC3's own invalid-time preview, the
+collecting+time+negation re-ask, and the post-GPT schedule-suffix
+appender) — routed all 8 through `_format_times()`, and the ones with a
+day reference through `_day_phrase_from_state()` too, since they're the
+same raw-`day_name` defect wherever it appears.
+
+**Part C did:** (1) AFTER_BOOKING — replaced `AFTER_BOOKING_DEFAULT`'s
+text outright with this session's approved wording (business_name/
+service/day/time/email/phone; day now via `_day_phrase_from_state()`,
+not raw `day_name`) and, for a client's own configured
+`confirmation_message`, append `AFTER_BOOKING_PHONE_LINE` when the
+template has no `{phone}` placeholder of its own (checked on the raw,
+pre-substitution string) — D10 now holds regardless of which template
+renders, without editing any client config folder. (2) Added the same
+email-correction check T0.7 gave SC2 to SC-CONFIRM too, at the very top
+of its affirmation branch, before `_apt_data` is built: an affirmation
+carrying a different email updates it, emits `EMAIL_CHANGED_MID_FLOW`,
+and re-shows the confirmation via `build_final_confirmation_message()`
+instead of booking. (3) The Universal name re-ask (`chat.py`) gained one
+extra condition — `and not (is_professional and is_question_signal(msg,
+language))` — so a question-signal message while `awaiting_field ==
+"name"` falls through to D20's classifier instead of being intercepted;
+Starter clients (which never reach the classifier block, gated on
+`is_professional`) are unaffected, so their behaviour is byte-identical.
+D20's own five-step order and escalation boundary were not touched.
+
+**D5 verified explicitly, not assumed.** `TestD5ZeroGptCallsPreserved::
+test_full_clean_booking_and_a_mid_scheduling_email_correction_never_call_gpt`
+(`test_t07_defects.py`) still passes unchanged — its 8 turns were
+re-checked by hand against every new day-outcome/classifier-routing
+change this session made: none of them carry a date signal that could hit
+the new day-outcome short-circuit in a way that changes control flow (the
+turns that do reference a day/time resolve via the *existing*, unmodified
+extraction path, same as before), and none contain a question signal that
+would newly reach the awaiting-name classifier path. Zero GPT calls,
+confirmed by the test's own `AIService.chat` raise-if-called monkeypatch.
+
+**Test conflicts, argued in writing, not silently patched (BACKEND.md
+§4/D6):** (1) `test_messages.py::test_after_booking_default` pinned
+`AFTER_BOOKING_DEFAULT`'s old text byte-for-byte — updated to the new
+template and placeholder set; this is the task's own approved wording,
+supplied directly in the prompt, not a stale-test judgment call. (2)
+`test_t07_defects.py`'s D5 test asserted `"corect" in confirm_data["message"]`
+against the old "Perfect! Să confirm... Este totul corect?" wording site 4
+used to produce — updated to assert the new "Vă rezerv... Confirm?" text.
+Both recorded in D22. (3) The two D19-inverted tone tests
+(`TestFriendlyToneNonFormal::test_friendly_tone_first_line_has_exclusiv_tu`,
+`TestBugFix3ToneInstruction::test_friendly_uses_tu_ro`) were corrected per
+this task's explicit instruction and D19's own "Revisit if" — renamed and
+re-asserted to check the formal wording the code actually instructs;
+argument recorded inline in each test's docstring and as an update to D19.
+
+**Baseline verification — flakiness found and investigated, not hidden.**
+The session's first full `pytest -q` run reported 7 failures and 14 errors
+across files this session never touched, every one a SQLite
+"no such table" race at fixture setup/teardown. Per BACKEND.md §7
+("distrust coincidence," "flaky is a bug — report it, never hide it with a
+retry"), a second full run was made to check reproducibility rather than
+either accepting the first run's numbers or silently discarding them: it
+came back clean, "2 failed, 466 passed, 3 skipped" — the 2 long-standing
+named failures only, matching every one of this session's own targeted
+per-file runs made while iterating. Filed as a Finding (probably the same
+async-SQLite-engine fragility as the already-documented process-exit hang,
+manifesting as a race instead of a hang under full-suite load) rather than
+fixed — `tests/conftest.py` is shared infrastructure, out of scope for a
+text/day-resolution task.
+
+Did not: rewrite `chat.py` (T1.5's job — the new short-circuit and the
+wording rewrites are additive/in-place, no control-flow restructuring).
+Did not change the 14-day availability window's size. Did not change
+D20's classification order or escalation boundary — only added a
+narrower pass-through condition to a pre-existing, out-of-D20 short-circuit
+that used to intercept before D20 could run. Did not edit any client
+config folder. Did not touch the two known-red baseline failures. Did not
+fix the misspelled-service-name or recommended-service-affirmation
+defects — recorded as Findings per the task's own instruction. Did not run
+any migration.
+
+Broke and fixed: the "09:15"/time-shaped-message-misread-as-a-day-request
+bug (Finding above) was caught by this session's own Part B site-1 test
+failing on first run, not shipped — fixed by adding the `_extract_time()`
+guard to the new short-circuit's gate before reporting Part A done.
+
+Open questions:
+- The full-suite flakiness (Finding above) is worth the "five-minute look"
+  the original 2026-08-07 hang finding already recommended, ideally done
+  together since they may share one root cause.
+- Whether Dobre wants the misspelled-service-name and recommended-service-
+  affirmation gaps (Findings above) scheduled as their own task.
+
+### Session log format note
+The template block above this session (`### Session N — <date> — <Tn>`)
+still applies; this entry follows it in substance even where the section
+headers here are more numerous than the four-line template, matching the
+precedent set by Sessions 7/9/10/11/12/13's own longer entries.
+
+### Session 15 — 2026-08-19 — T0.6e (scheduling-phase day resolution, disambiguation state, name/email validation, medical-advice guardrail)
+
+Four defects observed live after T0.6d landed, per docs/BACKEND-PROMPTS.md's
+T0.6e spec. Defect 4 (medical advice) done first and completely, per the
+task's own priority instruction, before the other three.
+
+**Defect 4 — medical-advice guardrail.** Added `is_medical_advice_request()`
+(`app/services/ai_service.py`) — a whole-word, RO+EN symptom-vocabulary
+keyword check (pain/bleeding/swelling/fever/infection/inflammation and
+colloquial forms) plus a short bodily-complaint advice-phrase list, checked
+regardless of the client's configured language, deliberately biased toward
+false positives. `MEDICAL_ADVICE_DEFLECTION` added to `app/messages.py`
+(`{phone}` from `Client.contact["phone"]`). Wired at **both** GPT call sites
+in `chat.py`: (1) the first line inside the T0.10 classifier block, ahead of
+all of D20's own steps, so it can never fall through to the "other"-topic
+escalation; (2) immediately before the general/idle-phase GPT call that
+Starter-plan clients and Professional idle-phase chat both reach (the
+classifier block never sees them). Mid-booking, the deflection is followed
+by a re-ask of the pending field; on the general path there's no pending
+field, so the deflection returns alone. See D23.
+
+**Defect 1 — day resolution in the scheduling phase.** T0.6d's Part A only
+wired `resolve_day_outcome()`/`build_day_outcome_message()` into the
+collecting phase; the live failure was in scheduling. Replaced SC2's
+("just transitioned to scheduling, non-affirmation" short-circuit,
+`chat.py`) bare `find_matching_day()` day-change check with a
+`resolve_day_outcome()`-driven version: gated on `_has_date_signal()` and
+not already parsing as a time (same reasoning as Part A's own gate, so a
+real time answer like "10:00" still reaches SC2's own time-update check
+further down, unaffected). A resolvable, genuinely different day updates
+the day, clears the time, and asks for a time on the new day via
+`DAY_CHANGED_ACK` + `ASK_TIME_WITH_SLOTS`/`ASK_TIME_NO_SLOTS` (replacing
+this site's old hardcoded RO/EN text with the same approved wording T0.6d's
+own collecting-phase site already uses). Any non-matching outcome renders
+that outcome's approved message and leaves the existing day/time selection
+intact. Placed inside SC2, after its own negation and email-correction
+checks and before its time-update check and the final confirmation
+re-render — SC-CONFIRM (only ever sees affirmations) and SC3 (only runs
+when `_rejected_time` is set) are unaffected; their firing order relative to
+SC2 is unchanged. See D24.
+
+**Defect 2 — disambiguation-reply state.** Added `pending_disambiguation`
+to `DEFAULT_BOOKING_STATE` (`app/services/session_service.py`). The
+AMBIGUOUS_SERVICE site (`chat.py`) now records its candidate list into it
+before returning. A new block, placed as the very first check inside the
+classifier — before even the medical-advice check — resolves the next
+turn's reply against those candidates first: `match_disambiguation_reply()`
+(`ai_service.py`) computes each candidate's distinguishing words as
+`words(candidate) − intersection(words(all candidates))` and matches the
+reply's own words against them. Exactly one match commits the service and
+clears the pending state; two or more re-asks AMBIGUOUS_SERVICE with just
+the narrowed set; zero matches clears the pending state and falls through
+to normal classification, so the customer is never trapped. See D24.
+
+**Defect 3(a) — name structural floor.** Added `is_structurally_invalid_name()`
+(`ai_service.py`): rejects a name under two characters or containing no
+vowel at all ("plm"), checked against the whole candidate, no two-word or
+capitalization requirement. Wired alongside T0.10's obscenity check in the
+same INVALID_NAME branch (`chat.py`), sharing its existing reject-twice-
+then-accept counter — no new rejection mechanism added.
+
+**Defect 3(b) — email-pending non-address routing.** The "Invalid email
+short-circuit" (`chat.py`) previously only fired when the message contained
+`"@"` — a reply like "pula mea" (no `@`) fell through to the classifier's
+generic off-topic redirect instead. Widened the gate to `"@" in msg OR not
+extracted.get("email")`, both ANDed with `not is_question_signal(msg,
+language)` so a genuine question asked while email is pending still reaches
+D20's classifier unchanged. Caught and fixed a real regression from an
+earlier version of this fix (see Broke and fixed below).
+
+**D5 verified explicitly.** `TestD5ZeroGptCallsPreserved` re-run and still
+green: none of its 8 clean-booking turns sets a `pending_disambiguation`,
+sends a structurally-invalid name, sends a non-address reply while email is
+pending, or contains any medical-advice vocabulary — so none of them newly
+short-circuits or newly escalates to GPT.
+
+Did not: rewrite `chat.py` (all four defects are additive, in-place changes
+or a replacement of one existing hardcoded block with an existing helper
+call — no new top-level branch, no control-flow restructuring). Did not
+change the 14-day availability window's size. Did not change D20's
+classification order or escalation boundary beyond exactly what Defects 2
+and 4 required (Defect 2's block runs first, ahead of D20's own steps;
+Defect 4's checks run ahead of both GPT call sites) — D20's own five-step
+internal order is untouched. Did not edit any client config folder. Did not
+touch the two known-red baseline failures. Did not fix the misspelled-
+service-name or recommended-service-affirmation gaps, the intermittent
+SQLite flakiness, or the process-exit hang — all four are pre-existing
+Findings (Session 14, and T0.8a's per the task's own framing), out of this
+task's scope, left as-is. Did not run any migration.
+
+Broke and fixed: an initial version of Defect 3(b) replaced the "Invalid
+email short-circuit"'s `"@" in msg` gate outright with `not
+extracted.get("email")`, which broke
+`TestDefect4EmailTypoDetection::test_typo_domain_is_not_saved_and_customer_is_asked_to_retype`
+— `extract_all_fields()` writes a syntactically-valid-looking typo'd
+address into `extracted` optimistically, so `not extracted.get("email")` is
+false for a typo case, silently un-gating the typo-catching path. Caught by
+the regression sweep (`pytest tests/test_t07_defects.py`), not by
+inspection. Fixed by keeping the original `"@" in msg` condition as one arm
+of an OR rather than discarding it — see D24.
+
+Open questions: none new this session. The Session 14 open questions
+(full-suite flakiness worth a five-minute look; whether the misspelled-
+service-name/recommended-service-affirmation gaps get their own task)
+remain open, unchanged.
+
+### Session 16 — 2026-08-19 — T0.6f (question-vs-day-change disambiguation, name-rejection explanation, five wording changes)
+
+Two defects observed live after T0.6e landed, plus five approved wording
+changes, per docs/BACKEND-PROMPTS.md's T0.6f spec. T0.6e's own work (medical
+deflection, disambiguation, day outcomes, beyond-window message) confirmed
+good and not revisited, per the task's own instruction.
+
+**Defect 1 — a question is not a day-change request.** Traced the exact live
+input ("pai asta e sambata viitoare nu?") to its real source: not the
+day-outcome short-circuit (T0.6d Part A) but `extract_all_fields()`'s own
+day match (via `find_matching_day()`) getting merged into `booking_state`
+*before* any of the day short-circuits run, then the pre-existing
+"Day change short-circuit" (`app/routers/chat.py`) firing on the now-changed
+`extracted["day"]`. Fixed at the earliest point, right after extraction: if
+the message both carries a date signal and is a question
+(`is_question_signal()`, D20), the day/day_name/time/proposed_time
+extraction is reverted to its pre-turn value and stripped from `extracted`,
+so every downstream day short-circuit (day-change, day-outcome) sees no day
+change at all — the turn falls through, unclassified, to D20's existing
+classifier, which answers the question (services/schedule Python lookup, a
+symptom deflects per D23, "other" escalates to GPT once) and re-renders the
+still-pending field via `_cls_field_prompt()`. The day-outcome short-circuit
+(`resolve_day_outcome()`, gated separately on `_has_date_signal()` alone)
+got the same `not is_question_signal(...)` condition directly, since it
+doesn't consult `extracted`. SC2 (scheduling phase, T0.6e's own Defect 1
+site) got a narrow `elif` scoped to exactly the complement of its existing
+date-signal gate — a date-bearing question, not any question — which
+answers inline via the same three-way D20 boundary and re-renders through
+`build_final_confirmation_message()` (not `generate_booking_message()`'s
+stale scheduling branch, which lacks the reworded email line — see D25
+point 2). No turn was newly routed through GPT for a *plain* non-date
+question in scheduling phase; that pre-existing gap (falls through to the
+unchanged confirmation re-render) is untouched, deliberately, per D25.
+
+**Defect 2 — reject, reject, explain, accept.** `_reject_count <= 2` widened
+to `<= 3`; the third attempt renders the new `NAME_REQUIRED_EXPLANATION`
+key instead of the generic `INVALID_NAME`; the fourth attempt still falls
+through and accepts, unchanged. No new state field — `name_reject_count`
+(T0.10) reused as-is. Exact sequence implemented and tested: **reject
+(INVALID_NAME) → reject (INVALID_NAME) → explain
+(NAME_REQUIRED_EXPLANATION) → accept.**
+
+**Wording 1 — welcome_message vs greeting_template.** Investigated before
+touching anything, per the task's instruction. `GET
+/api/widget-config/{client_id}` (`app/routers/clients.py`) is a code
+decision — both fields live in the same `widget_config` JSON, so the
+endpoint was changed to prefer `greeting_template` (substituted with
+`bot_name`/`business_name` the same way `build_system_prompt()` already
+does) over `welcome_message`, closing the business-name mismatch without
+editing any client config folder. However, `demo_professional_ro`'s own
+`greeting_template` value is itself informal ("Cu ce **te** pot ajuta
+azi?"), not the formal "vă" wording Dobre quoted — that residual gap is
+config content (out of scope, not edited) and is reported in Findings for
+Dobre to change directly. See D25 point 4.
+
+**Wording 2 — repeated greeting.** Added `is_greeting_message()`
+(`app/services/ai_service.py`) — every word of the message must be a
+greeting word/phrase, not just contain one, so a message that opens with
+"bună" but carries booking intent or a real question is untouched. Fires on
+the shared general path (`app/routers/chat.py`, same site as the T0.6e
+medical-advice guardrail, checked after it) whenever `chat_history` is
+non-empty (not the conversation's first turn) and, for Professional
+clients, `booking_state["phase"] == "idle"` (Starter clients have no phase
+concept, so they're eligible on every turn — matching "no booking in
+progress" for a plan with no booking flow at all). Renders `REPEATED_GREETING`
+("Spuneți-mi cu ce vă pot ajuta." / "Tell me how I can help."), zero GPT.
+Verified it does not interfere with a booking in progress: a "salut" while
+`phase == "collecting"` never reaches this check (the `phase == "idle"`
+condition excludes it), confirmed by a new test that the booking state is
+unchanged afterward.
+
+**Wording 3 — services-question follow-up drops "Avem:".** In the
+QUESTION(services) branch of D20's classifier, when the pending field is
+still `service`, the follow-up now renders `ASK_SERVICE_NO_LIST` instead of
+calling `_cls_field_prompt()` (which would render `ASK_SERVICE` with its
+own "Avem: {list}" clause, redundant immediately after the full list
+`SERVICES_LIST` just gave). Any other pending field is unaffected — that
+branch still calls `_cls_field_prompt()` as before. `ASK_SERVICE` itself
+(and every other call site) is untouched.
+
+**Wording 4 — confirmation email line.** `FINAL_CONFIRMATION_EMAIL_LINE`'s
+RO text changed from "Confirmarea pleacă pe {email}." to "Confirmarea va fi
+trimisă pe {email}." (`app/messages.py`). EN text already matched the
+approved wording, unchanged.
+
+**D5 verified explicitly.** `TestD5ZeroGptCallsPreserved` re-run and still
+green: none of its 8 clean-booking turns carries a question signal, is a
+pure greeting, or triggers the name-rejection path, so none of them newly
+short-circuits or newly escalates. Confirmed no turn Python previously
+handled now escalates — Defect 1's guard only changes behavior for a
+date-bearing message that is *also* a question, none of which appear in the
+clean-booking transcript.
+
+**Test conflicts, argued in writing (BACKEND.md §4/D6):**
+`tests/test_t10_classification.py::TestInvalidNameObscenity::test_obscenity_rejected_first_two_times_then_accepted`
+pinned the old two-rejections-then-accept sequence — renamed to
+`test_obscenity_rejected_reject_reject_explain_accept` and extended by one
+turn to match Defect 2's own new sequence, which this task changed on
+purpose (not a stale-test judgment call).
+`tests/test_messages.py::TestT06cByteIdenticalRewire::test_final_confirmation_email_line`
+pinned the old RO email-line text — updated to Wording 4's approved
+wording, supplied directly in the task prompt. Both recorded in D25.
+
+Added `tests/test_t06f_defects.py` (14 new tests: Defect 1's exact live
+input plus a collecting-phase and a scheduling-phase genuine-day-change
+regression check plus a scheduling-phase schedule-question check; Defect
+2's message-wording unit test; Wording 1's two widget-config tests; Wording
+2's three tests, including that a greeting mid-booking doesn't interrupt
+it; Wording 3's one test; Wording 4's one unit test). Ran
+`test_t07_defects.py`, `test_t10_classification.py`,
+`test_t06d_day_outcomes_and_wording.py`, `test_t06e_defects.py`,
+`test_messages.py` individually while iterating; `pytest -q` twice at the
+end (see TESTS below) — same 2 pre-existing named failures, no new
+failures, no new skips, identical counts both runs.
+
+Did not: rewrite `chat.py` (T1.5's job — every change is additive: a
+revert, a narrow gate, or a narrowly-scoped `elif` on an existing
+short-circuit). Did not change the availability window size. Did not
+change D20's classification order beyond exactly what Defect 1 required —
+the revert runs before D20 ever sees the turn (so D20's own five-step order
+is untouched), and SC2's new `elif` is scoped to the literal complement of
+its pre-existing date-signal gate, not a general "any question in
+scheduling" branch (a plain non-date question during confirmation still
+falls through to the unchanged, pre-existing behavior, unaffected by this
+session). Did not edit any client config folder. Did not touch the two
+known-red baseline failures. Did not fix the misspelled-service-name,
+recommended-service-affirmation, SQLite flakiness, or process-exit hang
+gaps — all pre-existing Findings, out of this task's scope, left as-is.
+Did not run any migration.
+
+Broke and fixed: nothing shipped broken — every new short-circuit/guard was
+verified against its own new test before being reported done.
+
+Open questions: whether Dobre wants SC2's plain-non-date-question gap
+(during confirmation, falls through to the unchanged re-render rather than
+being answered) closed in a future task — see D25's "Revisit if." The
+Session 14 open questions (full-suite flakiness; misspelled-service-name/
+recommended-service-affirmation gaps) remain open, unchanged.

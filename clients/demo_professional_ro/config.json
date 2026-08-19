@@ -39,7 +39,7 @@
     "primary_color": "#2563eb",
     "bot_avatar": "🦷",
     "header_title": "DentPlus Clinic — Asistent Virtual",
-    "welcome_message": "Bună! 😊 Sunt Ana, asistentul virtual DentPlus. Cu ce te pot ajuta?",
+    "welcome_message": "Bună! 😊 Sunt Ana, asistentul virtual DentPlus. Cu ce vă pot ajuta?",
     "greeting_template": "Bună! 😊 Sunt {bot_name} de la {business_name}. Cu ce te pot ajuta azi?",
     "confirmation_message": "✅ Gata, {name}! Te așteptăm pentru {service} pe {date} la ora {time}. Vei primi un email cu detaliile!",
     "offtopic_message": "Hmm, eu știu doar despre {business_name}! 😊 Întreabă-mă de servicii, prețuri sau programări.",

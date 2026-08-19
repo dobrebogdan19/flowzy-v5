@@ -108,20 +108,62 @@ class TestT06cByteIdenticalRewire:
 
     @pytest.mark.unit
     def test_after_booking_default(self):
+        # T0.6d: replaced the old informal, no-phone wording (D10 requires the
+        # business phone; the old text had no placeholder for it at all — see
+        # BACKEND.md §3's Known-defects row 8).
         rendered_ro = get_message("AFTER_BOOKING_DEFAULT", "ro").format(
-            service="detartraj", day="LUNI 30 MARTIE", time="09:30", name="Ion Popescu",
+            business_name="DentPlus Clinic", service="detartraj", day="luni, 30 martie",
+            time="09:30", email="ion@test.ro", phone="0712345678",
         )
         assert rendered_ro == (
-            "✅ Gata, Ion Popescu! Te așteptăm pentru detartraj pe LUNI 30 MARTIE "
-            "la ora 09:30. Vei primi un email cu detaliile!"
+            "Gata, sunteți programat la DentPlus Clinic: detartraj, luni, 30 martie "
+            "la 09:30. Confirmarea a plecat pe ion@test.ro. Dacă doriți să "
+            "reprogramați sau să modificați ceva, sunați la 0712345678."
         )
         rendered_en = get_message("AFTER_BOOKING_DEFAULT", "en").format(
-            service="cleaning", day="Monday 30 March", time="09:30", name="John",
+            business_name="DentPlus Clinic", service="cleaning", day="Monday 30 March",
+            time="09:30", email="john@test.com", phone="0712345678",
         )
         assert rendered_en == (
-            "Appointment confirmed! See you for cleaning on Monday 30 March "
-            "at 09:30. You'll receive a confirmation email!"
+            "Done — you are booked at DentPlus Clinic: cleaning, Monday 30 March "
+            "at 09:30. The confirmation has been sent to john@test.com. To "
+            "reschedule or change anything, please call 0712345678."
         )
+
+    @pytest.mark.unit
+    def test_after_booking_phone_line(self):
+        assert get_message("AFTER_BOOKING_PHONE_LINE", "ro").format(phone="0712345678") == (
+            "Dacă doriți să reprogramați sau să modificați ceva, sunați la 0712345678."
+        )
+        assert get_message("AFTER_BOOKING_PHONE_LINE", "en").format(phone="0712345678") == (
+            "To reschedule or change anything, please call 0712345678."
+        )
+
+    @pytest.mark.unit
+    def test_day_beyond_window(self):
+        assert get_message("DAY_BEYOND_WINDOW", "ro").format(last_day="luni, 30 martie", phone="0712345678") == (
+            "Momentan pot face programări doar până pe luni, 30 martie. "
+            "Pentru o dată mai îndepărtată, sunați la 0712345678."
+        )
+        assert get_message("DAY_BEYOND_WINDOW", "en").format(last_day="Monday 30 March", phone="0712345678") == (
+            "I can currently book up to Monday 30 March. For a later date, please call 0712345678."
+        )
+
+    @pytest.mark.unit
+    def test_final_confirmation_email_line(self):
+        # T0.6f Wording 4: RO text updated to Dobre's approved phrasing —
+        # see BACKEND-DECISIONS.md D25. EN text is unchanged.
+        assert get_message("FINAL_CONFIRMATION_EMAIL_LINE", "ro").format(email="ion@test.ro") == (
+            "Confirmarea va fi trimisă pe ion@test.ro."
+        )
+        assert get_message("FINAL_CONFIRMATION_EMAIL_LINE", "en").format(email="ion@test.ro") == (
+            "The confirmation will be sent to ion@test.ro."
+        )
+
+    @pytest.mark.unit
+    def test_day_changed_ack(self):
+        assert get_message("DAY_CHANGED_ACK", "ro") == "Am schimbat ziua."
+        assert get_message("DAY_CHANGED_ACK", "en") == "Day changed."
 
     @pytest.mark.unit
     def test_invalid_email(self):

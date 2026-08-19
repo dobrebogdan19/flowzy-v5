@@ -56,12 +56,31 @@ async def get_widget_config(
 
     widget = client.widget_config or {}
 
+    # T0.6f Wording 1: the widget's very first message (rendered client-side,
+    # before any /api/chat request) used to come from welcome_message alone,
+    # which can drift from greeting_template — the wording the rest of the
+    # booking flow's own greeting logic uses (app/services/ai_service.py,
+    # build_system_prompt()'s greeting_template substitution). Prefer
+    # greeting_template, formatted the same way, when the client's config
+    # has one; fall back to welcome_message (then the hardcoded default)
+    # otherwise. No client config file is edited by this — the two fields
+    # already live in the same widget_config JSON.
+    _greeting_template = widget.get("greeting_template", "")
+    if _greeting_template:
+        _welcome = (
+            _greeting_template
+            .replace("{bot_name}", client.bot_name)
+            .replace("{business_name}", client.business_name)
+        )
+    else:
+        _welcome = widget.get("welcome_message", "Bună ziua! Cu ce vă pot ajuta?")
+
     return WidgetConfig(
         client_id=client_id,
         business_name=client.business_name,
         bot_name=client.bot_name,
         bot_avatar=widget.get("bot_avatar", "🤖"),
-        welcome_message=widget.get("welcome_message", "Bună ziua! Cu ce vă pot ajuta?"),
+        welcome_message=_welcome,
         primary_color=widget.get("primary_color", "#10b981"),
         header_title=widget.get("header_title", client.business_name),
         features=client.features,

@@ -359,6 +359,7 @@ def extract_all_fields(
                         _near = _nearest_slot(tv, _day_slots)
                         if _near:
                             found["proposed_time"] = _near  # suggest nearest available slot
+                            found["_requested_time"] = tv  # T0.6d: original ask, for TIME_REQUESTED_TAKEN's {time}
                             logger.debug(f"[extract] time {tv!r} not in slots → nearest proposed_time={_near!r}")
                         else:
                             found["_rejected_time"] = tv  # >3h off — reject explicitly
@@ -452,12 +453,15 @@ def _has_date_signal(expression: str) -> bool:
     return False
 
 
-def _resolve_relative_date(expression: str, today: date) -> Optional[date]:
+def _resolve_relative_date(expression: str, today: date, allow_past: bool = False) -> Optional[date]:
     """
     Rezolvă orice expresie de dată relativă în română la o dată absolută.
     Double-pass: încearcă cu languages=["ro"], apoi fără restricție de limbă
     (mai permisiv, prinde "in 2 saptamani", "in 3 zile" etc.).
-    Returnează None dacă nu poate rezolva sau data e în trecut.
+    Returnează None dacă nu poate rezolva; returnează o dată din trecut doar
+    dacă allow_past=True (T0.6d: nevoie să distingem "a trecut deja" de
+    "nu am înțeles" — implicit False păstrează comportamentul existent
+    pentru toate apelurile deja existente).
     Zero hardcoding de expresii sau cuvinte.
     """
     _settings = {
@@ -475,7 +479,7 @@ def _resolve_relative_date(expression: str, today: date) -> Optional[date]:
     if parsed is None:
         return None
     resolved = parsed.date()
-    if resolved < today:
+    if resolved < today and not allow_past:
         return None
     return resolved
 
@@ -672,6 +676,32 @@ def extract_single_field(
     return None
 
 
+def _day_phrase_from_entry(
+    entry: Optional[dict],
+    is_english: bool,
+    capitalize: bool = True,
+) -> str:
+    """
+    Build a clean day phrase ("Luni, 30 martie" / "Monday 30 March") from an
+    available_days-shaped dict ({date, day_name, day, month}). Used both for
+    booking_state's own selected day (via _day_phrase_from_state) and, since
+    T0.6d, for day-outcome messages that reference a day NOT in booking_state
+    (the next available day, the last day of the window, a requested-but-
+    unavailable day) — any day dict in this shape renders identically.
+    """
+    if not entry:
+        return ""
+    day_name = (entry.get("day_name") or "").lower()
+    day_num = entry.get("day", "")
+    month = entry.get("month", "") or ""
+    if is_english:
+        eng_day = _RO_TO_EN_WEEKDAY.get(day_name, day_name.capitalize())
+        eng_month = _RO_TO_EN_MONTH.get(month.lower(), month)
+        return f"{eng_day} {day_num} {eng_month}".strip()
+    ro_day = day_name.capitalize() if capitalize else day_name
+    return f"{ro_day}, {day_num} {month}".strip()
+
+
 def _day_phrase_from_state(
     booking_state: dict,
     available_days: Optional[List[dict]],
@@ -689,19 +719,222 @@ def _day_phrase_from_state(
     day = booking_state.get("day")
     entry = next((d for d in (available_days or []) if d.get("date") == day), None)
     if entry:
-        day_name = (entry.get("day_name") or "").lower()
-        day_num = entry.get("day", "")
-        month = entry.get("month", "") or ""
-        if is_english:
-            eng_day = _RO_TO_EN_WEEKDAY.get(day_name, day_name.capitalize())
-            eng_month = _RO_TO_EN_MONTH.get(month.lower(), month)
-            return f"{eng_day} {day_num} {eng_month}".strip()
-        ro_day = day_name.capitalize() if capitalize else day_name
-        return f"{ro_day}, {day_num} {month}".strip()
+        return _day_phrase_from_entry(entry, is_english, capitalize)
     raw = (booking_state.get("day_name") or "").strip()
     if not raw:
         return raw
     return raw.capitalize() if capitalize else raw.lower()
+
+
+# ─── T0.6d: day-request outcome resolution ────────────────────────────────────
+# find_matching_day() itself is left untouched below — 24 pre-existing tests
+# (test_bug_fixes.py, test_collected_hint.py) pin its bare dict-or-None
+# contract, and BACKEND.md §4/D6 forbid breaking them without a defect
+# argument, which doesn't apply here (the contract isn't wrong, it's just not
+# enough for this task). resolve_day_outcome() wraps it and adds the reason
+# code the wording table needs, reusing the same dateparser-backed resolver
+# find_matching_day already trusts for its own step-6 fallback.
+
+DAY_OUTCOME_MATCHED = "matched"
+DAY_OUTCOME_NOT_UNDERSTOOD = "not_understood"
+DAY_OUTCOME_PAST = "past"
+DAY_OUTCOME_CLOSED_WEEKDAY = "closed_weekday"
+DAY_OUTCOME_FULL = "full"
+DAY_OUTCOME_BEYOND_WINDOW = "beyond_window"
+
+_ANOTHER_DAY_SIGNAL_WORDS = ("cealalt", "altă", "alta", "another", "different")
+
+_RO_MONTH_NAMES = [
+    "", "ianuarie", "februarie", "martie", "aprilie", "mai", "iunie",
+    "iulie", "august", "septembrie", "octombrie", "noiembrie", "decembrie",
+]
+_RO_DAY_NAMES_BY_WEEKDAY = ["luni", "marți", "miercuri", "joi", "vineri", "sâmbătă", "duminică"]
+
+
+def _synthetic_day_entry(d: date) -> dict:
+    """Build an available_days-shaped dict for a date that ISN'T necessarily
+    in available_days (full/closed/past/beyond-window days never appear
+    there) so _day_phrase_from_entry() can still render it."""
+    return {
+        "date": d.strftime("%Y-%m-%d"),
+        "day_name": _RO_DAY_NAMES_BY_WEEKDAY[d.weekday()],
+        "day": d.day,
+        "month": _RO_MONTH_NAMES[d.month],
+    }
+
+
+def _contains_weekday_word(text: str) -> bool:
+    inp = text.lower()
+    return any(
+        re.search(r'(?<!\w)' + re.escape(name) + r'(?!\w)', inp, re.UNICODE)
+        for name in USER_INPUT_TO_WEEKDAY
+    )
+
+
+def _extract_explicit_calendar_date(user_input: str, today: date) -> Optional[date]:
+    """Literal month+day or numeric dd/mm reference, constructed directly
+    with NO future-rollover — mirrors find_matching_day()'s own step 2/3
+    extraction (kept independent rather than shared, since find_matching_day's
+    contract is pinned by 24 pre-existing tests, see the module note above).
+
+    Needed because _resolve_relative_date()'s PREFER_DATES_FROM="future"
+    setting means dateparser itself can never report a past date for a
+    month+day phrase — asked for "10 august" on the 18th, it silently rolls
+    to next year rather than saying the date has passed. An explicit
+    calendar reference in this domain (a short booking window) is meant
+    literally: "10 august" after the 18th means the 10th already happened,
+    not "in a year". A bare weekday/relative phrase has no such literal
+    reading — those still resolve via the future-biased path below.
+    """
+    inp = user_input.lower().strip()
+    for month_name, month_num in ALL_MONTH_NAMES.items():
+        if month_name in inp:
+            day_match = (
+                re.search(r'pe\s+(\d{1,2})\s+(?:de\s+)?' + re.escape(month_name), inp) or
+                re.search(r'(\d{1,2})\s+(?:de\s+)?' + re.escape(month_name), inp) or
+                re.search(re.escape(month_name) + r'\s+(\d{1,2})', inp)
+            )
+            if day_match:
+                try:
+                    return date(today.year, month_num, int(day_match.group(1)))
+                except ValueError:
+                    return None
+            return None
+    date_match = re.search(r'\b(\d{1,2})[./](\d{1,2})\b', inp)
+    if date_match:
+        try:
+            return date(today.year, int(date_match.group(2)), int(date_match.group(1)))
+        except ValueError:
+            return None
+    return None
+
+
+def resolve_day_outcome(
+    user_input: str,
+    available_days: List[dict],
+    schedule: Optional[dict],
+    booking_state_day: Optional[str] = None,
+    awaiting_field: Optional[str] = None,
+    today: Optional[date] = None,
+) -> Tuple[Optional[dict], str, Optional[date]]:
+    """
+    Resolve a day request to (matched_day_or_None, outcome, candidate_date).
+
+    outcome is one of the DAY_OUTCOME_* constants above. matched_day is only
+    non-None when outcome == DAY_OUTCOME_MATCHED. candidate_date is the
+    absolute date resolved outside the window (full/closed/past cases need it
+    to render {day}); None when it doesn't apply (not_understood, matched,
+    beyond_window — the wording table's {last_day} comes from available_days
+    itself, not from the request).
+
+    Decision order (approved): not_understood → past → closed_weekday →
+    full (working day, inside the scanned range, but absent from
+    available_days because get_next_available_days() never returns full
+    days) → beyond_window (past available_days[-1], or a weekday match that
+    only resolves back to the already-selected day when the customer signals
+    they want a different one — "cealaltă sâmbătă" when the window has only
+    one Saturday left IS the answer "no later Saturday exists", not a no-op).
+    """
+    today = today or date.today()
+    matched = find_matching_day(user_input, available_days, awaiting_field)
+
+    if matched is not None:
+        _has_another_signal = any(w in user_input.lower() for w in _ANOTHER_DAY_SIGNAL_WORDS)
+        if (
+            _has_another_signal
+            and booking_state_day
+            and matched["date"] == booking_state_day
+            and _contains_weekday_word(user_input)
+        ):
+            return None, DAY_OUTCOME_BEYOND_WINDOW, None
+        return matched, DAY_OUTCOME_MATCHED, None
+
+    if not _has_date_signal(user_input):
+        return None, DAY_OUTCOME_NOT_UNDERSTOOD, None
+
+    explicit = _extract_explicit_calendar_date(user_input, today)
+    candidate = explicit if explicit is not None else _resolve_relative_date(user_input, today, allow_past=True)
+    if candidate is None:
+        return None, DAY_OUTCOME_NOT_UNDERSTOOD, None
+    if candidate < today:
+        return None, DAY_OUTCOME_PAST, candidate
+
+    weekday_key = _WEEKDAY_ORDER[candidate.weekday()]
+    if schedule and _schedule_day_hours(schedule.get(weekday_key)) is None:
+        return None, DAY_OUTCOME_CLOSED_WEEKDAY, candidate
+
+    last_available = available_days[-1]["date"] if available_days else None
+    if last_available and candidate.strftime("%Y-%m-%d") <= last_available:
+        return None, DAY_OUTCOME_FULL, candidate
+    return None, DAY_OUTCOME_BEYOND_WINDOW, candidate
+
+
+def build_day_outcome_message(
+    outcome: str,
+    language: str,
+    available_days: Optional[List[dict]] = None,
+    requested_date: Optional[date] = None,
+    phone: str = "",
+) -> str:
+    """Render one of the five T0.6d day-outcome messages from app/messages.py.
+    language must be exactly "ro" or "en" (callers already normalize this)."""
+    is_en = language == "en"
+    available_days = available_days or []
+
+    if outcome == DAY_OUTCOME_NOT_UNDERSTOOD:
+        return get_message("DAY_NOT_UNDERSTOOD", language)
+
+    if outcome == DAY_OUTCOME_BEYOND_WINDOW:
+        last_entry = available_days[-1] if available_days else None
+        last_day = _day_phrase_from_entry(last_entry, is_en, capitalize=False)
+        return get_message("DAY_BEYOND_WINDOW", language).format(last_day=last_day, phone=phone)
+
+    if outcome == DAY_OUTCOME_PAST:
+        first_entry = available_days[0] if available_days else None
+        next_day = _day_phrase_from_entry(first_entry, is_en, capitalize=False)
+        return get_message("DAY_IN_THE_PAST", language).format(next_day=next_day)
+
+    if outcome == DAY_OUTCOME_CLOSED_WEEKDAY:
+        day_phrase = _day_phrase_from_entry(_synthetic_day_entry(requested_date), is_en, capitalize=False) if requested_date else ""
+        first_entry = available_days[0] if available_days else None
+        next_day = _day_phrase_from_entry(first_entry, is_en, capitalize=False)
+        return get_message("DAY_OUTSIDE_WORKING_HOURS", language).format(day=day_phrase, next_day=next_day)
+
+    if outcome == DAY_OUTCOME_FULL:
+        day_phrase = _day_phrase_from_entry(_synthetic_day_entry(requested_date), is_en, capitalize=False) if requested_date else ""
+        req_iso = requested_date.strftime("%Y-%m-%d") if requested_date else ""
+        next_entry = next((d for d in available_days if d["date"] > req_iso), None)
+        next_day = _day_phrase_from_entry(next_entry, is_en, capitalize=False)
+        first_slot = (next_entry.get("slots") or [""])[0] if next_entry else ""
+        return get_message("DAY_REQUESTED_FULL", language).format(
+            day=day_phrase, next_day=next_day, first_slot=first_slot
+        )
+
+    raise ValueError(f"Unknown day outcome: {outcome!r}")
+
+
+def build_final_confirmation_message(
+    booking_state: dict,
+    available_days: Optional[List[dict]],
+    language: str,
+    prefix: str = "",
+) -> str:
+    """Render the approved FINAL_CONFIRMATION wording plus its email line
+    (T0.6d Part B site 4 and its SC3 duplicate, and the SC-CONFIRM
+    email-correction re-ask which shows the same confirmation). language
+    must be exactly "ro" or "en"."""
+    is_en = language == "en"
+    day_phrase = _day_phrase_from_state(booking_state, available_days, is_en, capitalize=False)
+    confirmation = get_message("FINAL_CONFIRMATION", language).format(
+        service=booking_state.get("service", ""),
+        day=day_phrase,
+        time=booking_state.get("time", ""),
+        name=booking_state.get("name", ""),
+    )
+    email_line = get_message("FINAL_CONFIRMATION_EMAIL_LINE", language).format(
+        email=booking_state.get("email", "")
+    )
+    return f"{prefix}{confirmation} {email_line}"
 
 
 def generate_booking_message(
@@ -954,6 +1187,135 @@ def contains_obscenity(candidate: str) -> bool:
     """Whole-word (diacritics/case-insensitive) match against the blocklist above."""
     words = _strip_diacritics(candidate).split()
     return any(w.strip(".,!?") in _NAME_OBSCENITY_BLOCKLIST for w in words)
+
+
+def is_structurally_invalid_name(candidate: str) -> bool:
+    """
+    Structural floor beneath the obscenity blocklist above: "clearly not a
+    name" — under two characters, or containing no vowel at all ("plm").
+    Deliberately narrow: does NOT require two words or capitalization, so a
+    legitimate uncommon name is never rejected on this basis alone.
+    """
+    stripped = candidate.strip()
+    if len(stripped) < 2:
+        return True
+    norm = _strip_diacritics(stripped)
+    return not any(ch in "aeiou" for ch in norm)
+
+
+# ─── T0.6e: disambiguation-reply resolution ─────────────────────────────────
+# A reply to the bot's own AMBIGUOUS_SERVICE question ("simpla" answering
+# "plomba simpla sau plomba medie?") is the most confident possible plain
+# answer — the bot itself supplied the option set one turn earlier. Matched
+# against each candidate's own distinguishing part, not the full string, so
+# the customer never has to repeat the words the candidates share.
+
+def _distinguishing_words(candidates: List[str]) -> Dict[str, set]:
+    """
+    For each candidate, the set of its own (diacritics-stripped) words that
+    are NOT shared by every other candidate — "plomba simpla" vs "plomba
+    medie" distinguishes on {"simpla"} / {"medie"}, not on the shared
+    "plomba". A candidate sharing no word with any other keeps its full
+    word set.
+    """
+    word_sets = [set(_strip_diacritics(c).split()) for c in candidates]
+    common = set.intersection(*word_sets) if word_sets else set()
+    return {candidates[i]: word_sets[i] - common for i in range(len(candidates))}
+
+
+def match_disambiguation_reply(candidates: List[str], reply: str) -> List[str]:
+    """
+    Match a reply against the candidate list an earlier AMBIGUOUS_SERVICE
+    turn offered, using each candidate's distinguishing part (see
+    _distinguishing_words above). Returns the subset of candidates whose
+    distinguishing words appear in the reply: empty if none match (caller
+    falls through to normal classification and clears the pending state so
+    the customer isn't trapped), one element if the reply is unambiguous
+    (caller commits it), more than one if the reply narrows but doesn't
+    resolve the set (caller re-asks with just those).
+    """
+    reply_words = set(_strip_diacritics(reply).split())
+    distinguishing = _distinguishing_words(candidates)
+    return [c for c in candidates if distinguishing[c] & reply_words]
+
+
+# ─── T0.6e: medical-advice guardrail ────────────────────────────────────────
+# A booking assistant for a medical clinic must never evaluate symptoms or
+# advise on treatment — see BACKEND-DECISIONS.md D23. Checked in Python,
+# before any GPT call, so GPT is never even asked (a model instructed not to
+# give medical advice still sometimes does).
+
+_MEDICAL_SYMPTOM_WORDS = frozenset([
+    # RO — symptom words and common colloquial forms (diacritics-stripped)
+    "durere", "dureri", "doare", "dor", "sange", "sangereaza", "sangerare",
+    "umflatura", "umflaturi", "umflat", "umflata", "umflare",
+    "febra", "infectie", "infectat", "infectata", "inflamatie", "inflamat",
+    "inflamata", "puroi", "abces", "ameteala", "ametesc", "greata", "voma",
+    "vomita", "vomit",
+    # EN — symptom words and common colloquial forms
+    "pain", "hurts", "hurt", "hurting", "ache", "aches", "aching",
+    "bleeding", "bleed", "blood", "swelling", "swollen", "swell",
+    "fever", "infection", "infected", "inflammation", "inflamed",
+    "pus", "abscess", "dizzy", "dizziness", "nausea", "nauseous", "vomiting",
+])
+
+# Advice-seeking phrasings about a bodily complaint that don't necessarily
+# contain one of the single words above.
+_MEDICAL_ADVICE_PHRASES = [
+    "e grav", "e periculos", "ma ingrijoreaza",
+    "trebuie sa merg la urgente", "sa merg la spital",
+    "is this serious", "is this dangerous", "is this normal",
+    "should i be worried", "should i see a doctor",
+]
+
+
+def is_medical_advice_request(message: str) -> bool:
+    """
+    Python-only, zero-GPT detector for a symptom or medical-advice request.
+    Checks RO+EN vocabulary together, regardless of the client's configured
+    language, since a message's own language isn't guaranteed to match it.
+
+    Deliberately biased toward false positives: a missed deflection means the
+    bot practising medicine without a license, not just an awkward reply.
+
+    Does NOT fire on a plain service/price question that names a treatment
+    ("cât costă un tratament de canal") — "tratament"/"canal"/"cost" are not
+    symptom words, so the keyword list simply never matches; the two
+    categories don't share vocabulary, so no separate carve-out is needed.
+    """
+    norm = _strip_diacritics(message)
+    words = set(re.findall(r"[a-z]+", norm))
+    if words & _MEDICAL_SYMPTOM_WORDS:
+        return True
+    return any(phrase in norm for phrase in _MEDICAL_ADVICE_PHRASES)
+
+
+# ─── T0.6f Wording 2: repeated-greeting detector ────────────────────────────
+# Whole-word/phrase, RO+EN together (same style as is_medical_advice_request
+# above) — used to catch a customer greeting again mid-conversation, so
+# Python can answer with a varied line instead of letting GPT echo the same
+# greeting sentence a second time.
+
+_GREETING_WORDS = frozenset(["buna", "salut", "salutare", "hei", "hi", "hello", "hey"])
+_GREETING_PHRASES = [
+    "buna ziua", "buna dimineata", "buna seara",
+    "good morning", "good afternoon", "good evening",
+]
+
+
+def is_greeting_message(message: str) -> bool:
+    """
+    True if the message IS a greeting, not just a message that happens to
+    contain a greeting word — every word must be in the greeting vocabulary
+    (or the whole thing match a greeting phrase). A message that opens with
+    "bună" but also carries booking intent or a real question is handled by
+    its own, earlier path and must not be re-read as a pure greeting here.
+    """
+    norm = _strip_diacritics(message.lower())
+    if norm.strip(" !.,?") in _GREETING_PHRASES:
+        return True
+    words = re.findall(r"[a-z]+", norm)
+    return bool(words) and all(w in _GREETING_WORDS for w in words)
 
 
 # ─── T0.6: schedule summary + slot-time formatting (anti-invention) ─────────

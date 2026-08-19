@@ -943,11 +943,19 @@ class TestFriendlyToneNonFormal:
         assert "INTERZIS" in prompt
 
     @pytest.mark.unit
-    def test_friendly_tone_first_line_has_exclusiv_tu(self):
-        """tone=friendly → prompt contains EXCLUSIV and tu instruction."""
+    def test_friendly_tone_first_line_has_exclusiv_dumneavoastra(self):
+        """tone=friendly (the default) → prompt instructs EXCLUSIV formal
+        address (dumneavoastră), not informal 'tu'. D19 (BACKEND-DECISIONS.md)
+        inverted this branch: every Python-emitted booking string is formal
+        (app/messages.py), so instructing GPT to use 'tu' for the same tone
+        value produced a contradiction within one conversation. Renamed from
+        test_friendly_tone_first_line_has_exclusiv_tu, whose old assertion
+        ("EXCLUSIV" in prompt and "tu" in prompt) still passed after D19 only
+        because "tu" now appears in the forbidden-word list, not as an
+        instruction — see D19's Consequence section."""
         ai = AIService()
         prompt = ai.build_system_prompt(self._make_client("friendly"))
-        assert "EXCLUSIV" in prompt and "tu" in prompt
+        assert "EXCLUSIV" in prompt and "dumneavoastră" in prompt
 
     @pytest.mark.unit
     def test_formal_tone_uses_dumneavoastra(self):
@@ -984,16 +992,24 @@ class TestBugFix3ToneInstruction:
         assert "REGULĂ" in prompt[:100] or "TON:" in prompt[:100]
 
     @pytest.mark.unit
-    def test_friendly_uses_tu_ro(self):
-        """tone=friendly → prompt instructs 'tu' and not formal dumneavoastră."""
+    def test_friendly_uses_dumneavoastra_ro(self):
+        """tone=friendly (the default) → prompt instructs formal
+        'dumneavoastră', not informal 'tu'. Renamed from test_friendly_uses_tu_ro
+        (see D19, BACKEND-DECISIONS.md): the old assertions — "tu" in prompt,
+        and the ABSENCE of 'Folosești „dumneavoastră"' — both still passed
+        after D19 inverted this branch, but for the wrong reason ("tu" now
+        only appears inside the forbidden-word list, and the absent substring
+        never matched the real formal phrasing either way). Corrected to
+        assert what the code now actually instructs."""
         ai = AIService()
         client = self._make_client("friendly")
         prompt = ai.build_system_prompt(client)
-        # Must explicitly instruct "tu"
-        assert "tu" in prompt
-        # Must NOT instruct dumneavoastră as the form to use
-        assert 'Folosești „dumneavoastră"' not in prompt
-        assert 'Folosești "dumneavoastră"' not in prompt
+        # Must explicitly instruct "dumneavoastră" as the form to use
+        assert 'Folosești EXCLUSIV forma de politețe („dumneavoastră")' in prompt
+        # "tu" must appear only in the forbidden-word list, not as an
+        # instruction to use it
+        assert '„tu"' in prompt
+        assert 'INTERZIS' in prompt
 
     @pytest.mark.unit
     def test_formal_uses_dumneavoastra_ro(self):
