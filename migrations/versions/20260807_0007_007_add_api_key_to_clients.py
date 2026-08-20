@@ -18,7 +18,7 @@ from sqlalchemy import table, column
 
 
 revision: str = '007_add_api_key_to_clients'
-down_revision: Union[str, None] = '006_add_service_durations_to_clients'
+down_revision: Union[str, None] = '006_add_service_durations'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

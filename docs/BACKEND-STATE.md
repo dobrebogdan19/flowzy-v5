@@ -9,19 +9,235 @@ Append. Do not rewrite history. Do not delete entries.
 
 ## Current position
 
-**Active task:** none — T0.6f is done as of Session 16 (question-vs-day-change
-disambiguation in both the collecting and scheduling phases, the
-reject/reject/explain/accept name sequence, and the five approved wording
-changes; see D25 and Session 16's log entry).
-T0.6, T0.6b, T0.6c, T0.6d, T0.6e, T0.6f, T0.7 and T0.10 are all done **in
-this repository** — Session 10's deploy-gap finding (live `dentplus` widget
-not running this repo's code at any commit) is a production/deployment
+**Active task:** T2, blocked — Session 25 found S2 (of T2's own four
+scenarios) fails against current code (a real name-drop defect, not a test
+bug — see Session 25's Findings) and stopped per the task's own "stop and
+report before writing more tests" instruction, before writing S3/S4. Dobre
+reviewed and decided: S2's defect gets fixed in its own task, not recorded
+as known-red; S2's test gets written after that fix lands. Session 26
+implemented S3 and S4 independently per that direction. **S3 also fails**
+— a distinct defect from S2's (see Session 26's Finding) — its test was
+written, confirmed failing, then deleted rather than committed, same
+handling as S2. **S4 passes.** S1 and S4 are done
+(`tests/harness/test_s1_clean_five_field_booking.py`,
+`tests/harness/test_s4_clean_booking_english_client.py`); S2/S3 await
+Dobre's direction (S2's is already decided — fix first; S3's is open). See
+Session 25/26's log entries for the full account.
+
+T0.8 is done as of Session 17 (migration 006's
+revision id repaired to fit `version_num`'s VARCHAR(32) column; the chain
+now runs to head on real Postgres 16, not just SQLite; see D26 and Session
+17's log entry). **T1's migration blocker is cleared** — T1 can now build
+its Postgres test harness (D2) on a chain that actually runs there.
+T0.8a (Session 18, diagnosis only) found and proved the root cause of both
+the process-exit hang and the intermittent "no such table" flakiness the
+Findings below had been tracking separately since 2026-08-07: they are the
+**same mechanism** — `app/database.py`'s module-level `engine`/
+`AsyncSessionLocal`, reached directly (bypassing the test suite's `get_db`
+override) by `main.py`'s `/demo/{client_id}` and both `/gdpr/*` routes, is
+never disposed under the test client (`ASGITransport` never sends ASGI
+lifespan messages, so `close_db()` never runs), leaking one non-daemon
+`aiosqlite` connection thread per test process. That leaked thread keeps
+every `pytest` invocation alive as a zombie OS process holding an open
+connection against the shared `./data/test_flowzy.db` file, and later
+invocations' `db_engine` create/drop cycles race against however many such
+zombies happen to be alive — reproduced directly (thread dump, and a fresh
+4-test isolated run hitting "no such table" on its second test) rather than
+inferred. **12 zombie `pytest` processes were found still running on this
+machine, dating back to 2026-08-07** — this bug has been silently leaking a
+process on every single test invocation across every session since it was
+first noticed. A fix was proposed (test-infrastructure only, no `app/` code
+change) — see Session 18's log entry and the Findings entry it supersedes.
+**T0.8a Phase 2 (implementation) is now DONE, Session 20 — both defects are
+fixed.** Session 19 was blocked at its own precondition (all 12 zombies
+still alive, nothing killed between sessions); Dobre killed them, Session 20
+verified zero remained, then implemented both of Dobre's approved changes in
+`tests/conftest.py` **only** — (a) the `client` fixture now monkeypatches
+`app.database.AsyncSessionLocal` to a session factory built on the test's
+own `db_engine`, covering every current call site that bypasses `get_db`
+(verified exhaustive by grepping all of `app/` + `main.py` — 4 sites, all
+function-body imports, none module-level); (b) a new session-scoped,
+autouse fixture disposes `app.database.engine` unconditionally at the end
+of every test session, as defence in depth against a future call site
+reintroducing the leak. **Proved, not assumed:** a full `pytest -q` run now
+prints its summary *and* returns control (`EXIT:` appears) with zero
+leaked processes afterward; five further consecutive full runs came back
+**5 of 5 clean at exactly `2 failed, 515 passed, 3 skipped`**, `EXIT:`
+present every time, zero leaked processes verified between each. The two
+known-red failures kept their exact documented character (byte-identical
+failure text, both runs checked). See D27 and Session 20's log entry for
+the full breakdown, including the (unrelated, environmental — not caused by
+this fix) run-time increase observed this session and the Step 0 SMTP
+finding now confirmed to actually fire for three named tests.
+**T0.8c (Session 21) is done — the suite no longer makes any real network
+call.** `tests/conftest.py` gained an `autouse=True` fake that patches
+`smtplib.SMTP`/`SMTP_SSL` to a fake socket-free class (D28) — faking
+`smtplib` itself, not `EmailService`, so the real `_send_email_sync()`
+code (including its retry decorator and exception-swallowing) still runs.
+**Proved with zero real connections, not assumed:** a full run under a
+temporary guard on the *real* `smtplib.SMTP.connect()` produced **zero**
+hits across all 520 tests, at the exact baseline (`2 failed, 515 passed, 3
+skipped`) — the three tests Session 20 caught actually emailing now pass
+identically without ever touching a socket. **Runtime verdict: (b), not
+(a).** Three clean post-fix runs came back **209.29s / 203.49s / 188.40s**
+— no faster than, and if anything slightly slower than, Session 20's
+pre-SMTP-mock 112–192s; `tests/test_services.py` alone (touches no SMTP
+either way) ran **20.04s**, still ~2–3x Session 18's original 8.74s.
+Removing the real SMTP calls did not meaningfully change runtime — the
+slowdown Session 20 first noticed has a different, still-unidentified
+cause. See Session 21's log entry and Findings for what was checked
+(Docker's daemon was found unresponsive at check time, cause unconfirmed)
+and what's worth checking next, not chased further this session per the
+task's own instruction.
+T0.6, T0.6b, T0.6c, T0.6d, T0.6e, T0.6f, T0.7, T0.8 and T0.10 are all done
+**in this repository** — Session 10's deploy-gap finding (live `dentplus`
+widget not running this repo's code at any commit) is a production/deployment
 question, not something any of these tasks' own fixes could resolve from
 inside the repo; still open, see Session 10's log entry and Findings.
 T1.5 (unifying the *control flow* that produced the divergent-wording
 duplication T0.6d rewired the text of, not just the strings) remains
-gated behind T1, which remains gated behind T0.8.
-**Last session:** Session 16 — 2026-08-19 — T0.6f (question-vs-day-change
+gated behind T1, which is no longer gated behind T0.8.
+**T0.9 is done, Session 22 — read-only audit, zero code/config changed.**
+Audited `app/services/ai_service.py::build_system_prompt()` and everything
+it assembles for the general/idle-path system prompt (the path outside the
+booking flow that T0.6–T0.6f never touched). Found six gaps, all filed as
+Findings dated 2026-08-20: a hardcoded fallback greeting that is itself
+informal, contradicting D19, in the same prompt as the block that mandates
+formal address (`ai_service.py:1708`); no anti-invention constraint for
+prices/services on this path at all (Starter always, Professional whenever
+idle); the same absence for appointment times, compounded by
+`available_days` being passed into the prompt builder but never actually
+rendered into text on the idle branch; D10's cancel/modify redirect line
+present for Professional but missing for Starter; an asymmetric closing
+tone-reminder (Professional RO only); and a register census confirming all
+8 client configs currently hit the compliant default/`friendly` branch, so
+the greeting bug above is the concrete violation, not the branch selection
+itself. No decision was made this session — an audit that finds gaps and
+files them made no decisions, per the task's own framing; no D29 was
+added. See Session 22's log entry and the six Findings above for full
+detail with citations.
+**T1a is done, Session 23 — proposal only, per T1's own APPROVAL GATE; no
+code written, `tests/harness/` not created, `tests/conftest.py` not
+touched.** Read the three most recent HTTP-driving test files
+(`test_t07_defects.py`, `test_t10_classification.py`,
+`test_t06f_defects.py`) and reported their repeated boilerplate (identical
+`_StubCalendarService`/`_fake_calendar` duplicated verbatim in all three;
+`_fail_gpt`/`_stub_gpt` duplicated in two of three; a `_fetch_state` helper
+duplicated in two of three and inlined ad hoc in the third). Verified both
+boundaries T1 must fake are reachable without any `app/` change: OpenAI's
+`AsyncOpenAI` client is a plain instance attribute (`AIService.client`,
+`ai_service.py:1449`) on a process-wide singleton (`get_ai_service()`,
+`ai_service.py:1855`), so a harness fixture can monkeypatch the *instance*
+attribute after fetching the singleton — satisfying T1's explicit
+requirement that the fake replace `AsyncOpenAI`, not `ai_service`; the
+Calendar boundary is already faked the same way by all three files today
+(monkeypatching `app.routers.chat.get_calendar_service`, a module-level
+factory imported by name), so T1's richer fake (multiple failure modes)
+needs no new seam, only a richer fake object. Proposed three harness
+shapes — turn-by-turn `Conversation`/`Turn`, a declarative
+`run_conversation()`, and a hybrid combining both — with the same two
+example tests written in full against each, and recommended the hybrid.
+Answered all five of Step 3's required points (backend-selection env var
+and failure behaviour, monkeypatch-vs-DI per boundary, calendar fake
+failure-mode surface, OpenAI fake's script-exhaustion exception, and
+coexistence with the 515-test baseline). No boundary was found that
+requires an `app/` change, so no STOP was triggered. Delivered in chat per
+BACKEND.md §9; see Session 23's log entry for the full account.
+**No decision was recorded this session** — a proposal awaiting approval is
+not a decision; the chosen shape becomes a D-entry in T1b.
+**T1 is done, Session 24 (T1b — implementation) — Dobre approved T1a's
+hybrid shape and `tests/harness/` now exists.** Correction to T1a's own
+report (Session 23, above): its Calendar-boundary finding said the existing
+tests' seam ("monkeypatching `app.routers.chat.get_calendar_service`")
+meant T1's richer fake "needs no new seam" — true for slot lookups, but
+incomplete: `app/services/appointment_service.py:13` imports
+`get_calendar_service` **separately**, and that binding is what
+`is_slot_available()`/`create_event()` actually call at booking time. This
+session's first build of the proof test caught it directly — a successful,
+`appointment_created: True` booking left `calendar_fake.events_created_count
+== 0`, because the real, uncredentialed `CalendarService` had handled the
+write, not the fake (it degrades gracefully with no token configured,
+rather than erroring, which is why 515 prior tests never surfaced this).
+Fixed by patching both bindings in the `calendar_fake` fixture; filed in
+full as a Finding under D29, not silently absorbed. Resolved the task's
+"resolve first" instruction before building the calendar fake: read all
+four calendar call sites (`chat.py:167-169`, `chat.py:255-257`,
+`appointment_service.py:73-76`, `appointment_service.py:106-117`) and found
+every one catches bare `except Exception` — timeout, auth failure, and a
+generic 500 are therefore indistinguishable in application *behavior*,
+only the call site (not the exception type) determines the outcome; see
+D29 for the full per-site breakdown. Reconciled the baseline first, per
+the task's own instruction: `pytest -q` → confirmed `2 failed, 515 passed,
+3 skipped` (matching the Task status table's Session 20/21 number, not
+T1a's carried-forward stale `513`). Built `tests/harness/` — `fakes.py`
+(`OpenAIFake`, `CalendarFake`), `conversation.py` (`Conversation`/`Turn`,
+hybrid `.send()`/`.run()`, mandatory `.turns`, `__repr__` transcript),
+`conftest.py` (own `db_engine`/`db_session`/`client` parameterized on
+`FLOWZY_TEST_DB_BACKEND`, `openai_fake`/`calendar_fake`/`two_tenant_clients`
+fixtures, `postgres_only` skip hook), `README.md` (the `.run()`-for-setup /
+`.send()`-for-the-turn-under-test convention), and one proof test.
+**Backend selection, documented here per T1's acceptance criterion:**
+`FLOWZY_TEST_DB_BACKEND` selects the harness's DB backend — unset or
+`sqlite` (default) needs no Docker and uses
+`sqlite+aiosqlite:///./data/test_flowzy_harness.db`; `postgres` uses
+`postgresql+asyncpg://flowzy:flowzy@localhost:5433/flowzy_test` (T0.8's
+verified container) and, if that connection fails at fixture setup, raises
+`RuntimeError` naming the URL and the likely cause rather than falling
+back to SQLite — verified directly both ways this session (container up:
+harness passes on Postgres; container stopped: immediate `RuntimeError`,
+not a silent pass); tests needing Postgres-only proof (row-locking, D2)
+are marked `@pytest.mark.postgres_only` and are skipped, not failed, when
+the backend is SQLite, via a `pytest_collection_modifyitems` hook scoped
+to `tests/harness/conftest.py` alone. **Proved, not assumed:** full
+`pytest -q` (SQLite) → `2 failed, 516 passed, 3 skipped` — confirmed
+baseline plus exactly the one new harness test, same two known-red
+failures, byte-identical; `FLOWZY_TEST_DB_BACKEND=postgres pytest
+tests/harness -q` against the running container → `1 passed`; same command
+with the container stopped → `1 error`, the `RuntimeError` above; a
+temporary `socket.socket.connect` guard (loopback-exempted, per D28's own
+prior finding that a blanket version breaks ~162 unrelated tests against
+asyncio's internal wakeup sockets) around the proof test's full 7-turn flow
+showed **0 real network connects**, then was deleted — not part of the
+permanent suite. `tests/conftest.py` — confirmed untouched by `git diff
+--stat`. Full account, per-boundary decision table, and both Findings in
+D29 and Session 24's log entry.
+**Last session:** Session 26 — 2026-08-20 — T2, still blocked (S3
+implemented and found to fail against current code, a distinct defect from
+S2's; S4 implemented and passing; see this session's own log entry).
+**Previous session:** Session 25 — 2026-08-20 — T2, blocked (S1 done and
+passing; S2 found to fail against current code, stopped before writing
+S3/S4; see its own log entry).
+**Previous session:** Session 24 — 2026-08-20 — T1/T1b (harness built per
+T1a's approved hybrid shape; see D29 and its own log entry for the full
+breakdown).
+**Previous session:** Session 23 — 2026-08-20 — T1a (harness API surface
+proposal, read-only/write-docs-only; see its own log entry for the full
+breakdown).
+**Previous session:** Session 22 — 2026-08-20 — T0.9 (out-of-flow language
+audit, read-only; see its own log entry for the full breakdown).
+**Previous session:** Session 21 — 2026-08-20 — T0.8c (mocked SMTP in
+`tests/conftest.py` — autouse fake on `smtplib.SMTP`/`SMTP_SSL`, zero real
+network calls proved directly; re-measured runtime, ruled SMTP out as the
+cause of Session 20's slowdown — runtimes stayed at 188–209s with SMTP
+faked; see D28 and its own log entry).
+**Previous session:** Session 20 — 2026-08-19 — T0.8a Phase 2 (implemented and
+proved: both the process-exit hang and the SQLite flakiness are fixed, via
+a monkeypatch + session-teardown-dispose pair in `tests/conftest.py` only;
+5 of 5 full runs clean, `EXIT:` present every time; see D27 and its own log
+entry).
+**Previous session:** Session 19 — 2026-08-19 — T0.8a Phase 2 (blocked at the
+precondition: all 12 zombie processes Session 18 found were still alive;
+stopped without running any test or touching any code, per the task's own
+instruction; see its own log entry).
+**Previous session:** Session 18 — 2026-08-19 — T0.8a (diagnosis, no code
+changed: proved the process-exit hang and the intermittent SQLite "no such
+table" flakiness share one root cause — a never-disposed module-level DB
+engine leaking a non-daemon thread per test process; proposed a fix, not
+applied; see its own log entry for the full breakdown).
+**Previous session:** Session 17 — 2026-08-19 — T0.8 (migration 006 revision-id
+repair; verified on real Postgres and fresh SQLite; see its own log entry
+for the full breakdown).
+**Previous session:** Session 16 — 2026-08-19 — T0.6f (question-vs-day-change
 disambiguation, name-rejection explanation, widget-config greeting routing,
 repeated-greeting/services-question/email-line wording; see its own log
 entry for the full breakdown).
@@ -88,11 +304,54 @@ unchanged — `test_production_ready.py::TestRateLimiting::test_rate_limit_heade
 and `test_api.py::TestGDPREndpoints::test_delete_customer_data` — confirming
 no regression. Every later task's "no new failures introduced" (BACKEND.md
 §8) is now measured against **2 failed, 513 passed, 3 skipped, 0 xfailed.**
-**Blocked on:** nothing for T0, T0.5, T0.6, T0.6b, T0.6c, T0.6d, T0.6e,
-T0.6f, T0.7 or T0.10 (all done). T1.5 (structural follow-on unifying the
-*control flow* that produced the divergent-wording duplication T0.6d's text
-unification addressed) remains gated behind T1, itself gated behind T0.8
-(Postgres-capable migration chain).
+**Baseline unchanged by Session 22 (T0.9):** read-only task, no test was
+run or needed — `git diff --stat` shows only `docs/` changed.
+**Baseline unchanged by Session 23 (T1a):** proposal-only task, nothing was
+run and no code changed — `git diff --stat` shows only
+`docs/BACKEND-STATE.md` and `docs/BACKEND-ROADMAP.md`. The baseline remains
+whatever `pytest -q` last measured (see the Session 16/T0.6f baseline line
+above; T1a did not re-measure it, since nothing it did could have changed
+it).
+**Baseline reconciled and moved, Session 24 (T1/T1b) — corrects the stale
+`513` T1a carried forward.** `docs/BACKEND-STATE.md`'s own Task status
+table already said `515 passed` as of Session 20/21 (Session 16's `513`
+plus the 2 tests `test_t08_migrations.py` added in Session 17/T0.8) — T1a's
+Current-position paragraph never got updated to match and kept citing
+Session 16's `513` number. Session 24 ran `pytest -q` fresh, once, before
+touching any code, per the task's explicit instruction: **`2 failed, 515
+passed, 3 skipped, 0 xfailed`** — confirms `515`, not `513`, was already
+correct; the Task status table needed no correction, only this
+Current-position paragraph did. After adding `tests/harness/`'s one proof
+test: **`2 failed, 516 passed, 3 skipped, 0 xfailed`** (515 + 1). Every
+later task's "no new failures introduced" (BACKEND.md §8) is now measured
+against **2 failed, 516 passed, 3 skipped, 0 xfailed.**
+**Baseline moved, Session 25 (T2, S1 only).** `tests/harness/
+test_s1_clean_five_field_booking.py` is the only new test that session added
+(S2/S3/S4 not written yet). `pytest -q`, run after S1 was written: **`2
+failed, 517 passed, 3 skipped, 0 xfailed`** (516 + 1). Both known-red
+failures byte-identical to Session 24's.
+**Baseline moved again, Session 26 (T2, S4 only).**
+`tests/harness/test_s4_clean_booking_english_client.py` is the only new
+test this session added — S3's own test was written, confirmed failing
+against current code, then deleted rather than committed (same handling as
+S2; see Findings and this session's log entry), so it does not appear in
+the baseline. `pytest -q`, run after S4 was written: **`2 failed, 518
+passed, 3 skipped, 0 xfailed`** (517 + 1). Both known-red failures
+byte-identical to Session 25's. Every later task's "no new failures
+introduced" (BACKEND.md §8) is now measured against **2 failed, 518
+passed, 3 skipped, 0 xfailed.**
+**Blocked on:** T2 — two open defects block S2 and S3's tests:
+S2's (`extract_all_fields()`'s composite-mode name guard,
+`ai_service.py:382-386`) — Dobre has already decided: fixed in its own task,
+not recorded as known-red, S2's test written after. S3's (the "Universal
+name re-ask" short-circuit firing before the correct same-turn handler,
+`chat.py:1242-1257` vs. `chat.py:238-242`) — found this session, direction
+not yet given. Nothing for T0, T0.5, T0.6, T0.6b, T0.6c, T0.6d, T0.6e,
+T0.6f, T0.7, T0.10, T1a or T1 (all done). T1.5 (structural follow-on
+unifying the *control flow* that produced the divergent-wording duplication
+T0.6d's text unification addressed) remains gated behind T1 — T1 is now
+done, so T1.5 is unblocked on that front (still not started).
+T2/T3 (the scenario suites T1 exists to support) can now begin.
 
 **T0 — done.** Migration 007 has been run against the **local dev database
 only** (`alembic current` → `007_add_api_key_to_clients (head)`, verified
@@ -119,11 +378,14 @@ verification repeated there before this is truly done end-to-end.
 | T0.6f | done | Session 16 (added + done) | two live-observed defects plus five approved wording changes after T0.6e: a question naming a weekday/date in either the collecting-phase day/time short-circuits or SC2's scheduling-phase day resolution no longer silently changes the selected day (D20's question-signal check now runs before day resolution at both sites); the name-rejection loop's third attempt explains before the fourth accepts (reject, reject, explain, accept — `NAME_REQUIRED_EXPLANATION`); `GET /api/widget-config/{client_id}` now prefers `greeting_template` over `welcome_message`; a repeated greeting mid-conversation (`is_greeting_message()`) uses `REPEATED_GREETING` instead of echoing GPT's own greeting; a services-question follow-up drops the redundant "Avem:" clause; `FINAL_CONFIRMATION_EMAIL_LINE`'s RO wording updated. See D25 and Session 16's log entry. |
 | T0.8b | not started | Session 9 (added) | first step is a cost report, not implementation — see BACKEND-ROADMAP.md |
 | T1.5 | not started | Session 9 (added) | gated behind T1; APPROVAL GATE on restructuring approach; rewrite of `chat.py`'s 29 return sites once T1's harness exists to prove it safe |
-| T0.8 | not started | Session 4 (added) | blocks T1; local-only, migration 006's revision id is 36 chars against a VARCHAR(32) column, verified Session 4 |
-| T0.9 | not started | Session 5 (added) | read-and-report only, no rewrite; audits the general system prompt outside the booking flow (register, symptom questions, invented prices/slots, D10 modify/cancel claim) |
+| T0.8 | done | Session 4 (added), Session 17 (done) | migration 006's revision id shortened from `006_add_service_durations_to_clients` (36 chars) to `006_add_service_durations` (25 chars), fitting Alembic's VARCHAR(32) `version_num` column (D26); verified against a real, empty Postgres 16 database (chain reaches head, `alembic current` confirms) and against a fresh SQLite database; local dev SQLite (8 clients) unaffected; **T1's migration blocker is cleared** |
+| T0.8a | **done** (both phases) | Session 18 (Phase 1), Session 19 (Phase 2 blocked), Session 20 (Phase 2 done) | Phase 1: not a BACKEND-ROADMAP.md task — ad hoc investigation of the process-exit hang and SQLite flakiness Findings, both open since 2026-08-07; found and proved one shared root cause (never-disposed module-level `app.database.engine`, reached by `main.py`'s `/demo/*` and `/gdpr/*` routes, leaking a non-daemon `aiosqlite` thread per test process — see Findings); proposed a test-infrastructure-only fix, approved by Dobre with two required changes ((a) isolation monkeypatch, (b) session-teardown dispose safety net); discovered 12 zombie `pytest` processes still running on this machine from past sessions as a side effect. Phase 2 (Session 19): stopped at its own precondition check — all 12 zombies were still alive; no test run, no code touched. Phase 2 (Session 20): Dobre killed the zombies, precondition re-verified clean, both (a) and (b) implemented in `tests/conftest.py` only (D27); proved with a single full run (`EXIT:` now appears, zero leaked processes) and five further consecutive full runs, **5 of 5 clean at exactly `2 failed, 515 passed, 3 skipped`**, `EXIT:` present every time; also confirmed (deliberately, then reverted) that a raised exception in the new session-teardown fixture surfaces as a loud pytest ERROR, not a silent pass |
+| T0.8c | **done** | Session 21 (added + done) | mocked SMTP in `tests/conftest.py` only — `autouse=True` fake patches `smtplib.SMTP`/`SMTP_SSL` to a fake, socket-free class (D28), so `EmailService._send_email_sync()`'s own code (retry decorator, exception handling) still runs for real, only the socket is faked; records every send (`sent_emails` fixture) and can simulate a failed send on demand (`.raise_on_send`); proved zero real connections with a temporary guard on the *real* `smtplib.SMTP.connect()` — zero hits across all 520 tests, exact baseline; the three tests Session 20 found emailing for real now pass identically without a socket. Re-measured runtime per Part 2: **verdict (b)** — SMTP was not the bulk of Session 20's slowdown; three clean runs (209.29s/203.49s/188.40s) and `test_services.py` alone (20.04s) stayed elevated versus the true Session 18 baseline; root cause still unidentified, not chased further per the task's own instruction |
+| T0.9 | done | Session 5 (added), Session 22 (done) | read-only audit of `build_system_prompt()`/`_build_booking_instruction()` on the general/idle path — found 6 gaps (informal fallback greeting contradicting D19 in code, no anti-invention constraint for prices/services, none for appointment slots either and the data isn't even in context, D10's cancel/modify line missing for Starter, asymmetric tone-reminder, register branch census); zero files changed outside `docs/`; see Session 22's log entry and the 6 Findings dated 2026-08-20 |
 | T0.10 | done | Session 6 (added), Session 13 (done) | turn classification (FRESH_INTENT/AMBIGUOUS_SERVICE/INVALID_NAME/question-signal split) replacing SC4; service disambiguation and name-obscenity validation; see D20 and Session 13's log entry |
-| T1 | not started | — | approval gate on harness API surface; also now blocked on T0.5 (green baseline) and T0.8 (Postgres-capable migration chain) |
-| T2 | not started | — | |
+| T1a | done (approved) | Session 23 (added + done) | proposal-only step created to satisfy T1's own APPROVAL GATE; no code, no `tests/harness/`, no `tests/conftest.py` change; verified OpenAI and Calendar boundaries are fakeable without an `app/` change; proposed 3 harness shapes (turn-by-turn, declarative, hybrid) with full example tests each, recommended the hybrid; answered backend-selection, monkeypatch-vs-DI, calendar-fake failure modes, and script-exhaustion questions; see Session 23's log entry. **Approved by Dobre, Session 24: hybrid shape, plus `.turns` mandatory + `.run()`/`.send()` convention doc.** |
+| T1 | done | Session 24 (T1b: implemented) | `tests/harness/` built per T1a's approved hybrid shape (D29): `Conversation`/`Turn` (`.send()`/`.run()`/`.turns`/`__repr__`), `OpenAIFake` (replaces `AIService.client`, scriptable, `OpenAIScriptExhausted` on overrun), `CalendarFake` (5 modes, patched into **both** `get_calendar_service` import bindings — see D29 Finding), SMTP reused unchanged (D28), `two_tenant_clients` (real `demo_professional`/`demo_starter` folder config via `Client.from_config_dict`), `FLOWZY_TEST_DB_BACKEND` (sqlite default/postgres opt-in, loud `RuntimeError` on unreachable Postgres, `postgres_only` skip hook scoped to `tests/harness/conftest.py`); exactly one proof test (`test_proof_happy_path.py`); baseline reconciled to confirmed `515`, now `516` (+1); `tests/conftest.py` untouched; zero real network calls proved with a temporary guard, 0 hits; see D29 and Session 24's log entry |
+| T2 | blocked | Session 25 (added, blocked), Session 26 (S3 also blocked, S4 done) | S1 and S4 done and passing; S2 ("dă tot deodată") blocked on Dobre's decision to fix its defect in its own task first (not recorded as known-red — `extract_all_fields()`'s composite-mode guard, `ai_service.py:382-386`); S3 ("începe direct cu serviciul") also fails, a *distinct* defect — the "Universal name re-ask" short-circuit (`chat.py:1242-1257`) fires before the same-turn `awaiting_field="name"` assignment (`chat.py:238-242`) reaches the correct approved-wording handler; both S2 and S3's tests were written, confirmed failing, then deleted rather than committed as new known-red — see Findings and Session 25/26 log entries |
 | T3 | not started | — | approval gate on the 12-scenario behaviour table |
 | T4 | not started | — | |
 | T5 | not started | — | approval gate on quota boundary behaviour |
@@ -178,6 +440,178 @@ why it matters.
   reproduced again on a plain `pytest -q`, well past its printed summary. See
   the "Process-exit check" note in the Session 5 log for the exact method and
   timing.
+  **[RECONFIRMED 2026-08-19, Session 17, T0.8]** `pytest -q 2>&1 | tail -15`
+  produced zero output for 30+ minutes with the pytest process's CPU time
+  flat (not progressing) — looked exactly like a hang, and cost real time to
+  distinguish from one, since `tail` also cannot emit anything until its
+  input reaches EOF, which independently masks this same symptom. A second
+  run writing directly to a file (no `tail`) finished in 46.88s with a
+  correct summary; the underlying process then still did not exit on its
+  own. Confirms this is unrelated to T0.8's changes. Worth fixing before T1's
+  Postgres harness makes full-suite runs routine and this becomes a tax on
+  every session.
+  **[DIAGNOSED 2026-08-19, Session 18, T0.8a]** Root cause found and proved,
+  not guessed — and it is the same root cause as the SQLite flakiness finding
+  below (2026-08-19, T0.6d, Session 14), confirming that finding's own
+  hypothesis. `app/database.py:42` creates a module-level `engine` (and
+  `AsyncSessionLocal`, line 54) at import time. It is disposed exactly once,
+  by `close_db()` (`app/database.py:141-147`), called only from `main.py`'s
+  `lifespan()` shutdown block (`main.py:90`). `tests/conftest.py`'s `client`
+  fixture (`conftest.py:81-95`) builds its `AsyncClient` on
+  `httpx.ASGITransport` directly, with no lifespan manager — read the
+  installed httpx 0.28.1 source directly
+  (`venv/Lib/site-packages/httpx/_transports/asgi.py`) to confirm
+  `ASGITransport.handle_async_request` only ever builds a `"type": "http"`
+  ASGI scope; it never sends `lifespan.startup`/`lifespan.shutdown`. So
+  `lifespan()` — and therefore `close_db()` — never runs under any test in
+  this suite. Three routes in `main.py` bypass the test suite's `Depends(get_db)`
+  override entirely and call the module-level `AsyncSessionLocal` directly:
+  `demo_page` (`main.py:158,161`), `gdpr_data_export` (`main.py:425,428`),
+  `gdpr_delete_customer` (`main.py:476,480`) — plus one more call site not
+  exercised by any current test, `calendar_service.py:116,123`. Whenever a
+  test hits any of the first three, the module-level engine opens a real
+  `aiosqlite` connection, which spawns its own dedicated background OS thread
+  (`aiosqlite/core.py:90`, `Thread(target=_connection_worker_thread, ...)`,
+  **not** created with `daemon=True`, so it inherits non-daemon status from
+  the main thread — verified by reading the installed aiosqlite 0.22.1
+  source directly, not from memory). That thread only stops when `.close()`
+  sends it a shutdown sentinel; since `close_db()` never runs, it never does.
+  Python's interpreter will not exit while a non-daemon thread is alive —
+  this is the entire mechanism for "the process doesn't exit," proved
+  directly (not inferred) with a temporary `pytest_sessionfinish` hook loaded
+  via `pytest -p` (never touched `tests/conftest.py`; `git diff` empty for it
+  throughout) that dumped `threading.enumerate()` and
+  `asyncio.all_tasks()` at the exact moment of a real, reproduced hang: one
+  alive, non-daemon thread (`Thread-2 (_connection_worker_thread)`) and
+  **zero** pending asyncio tasks — which also directly rules out the leaked
+  hourly `cleanup_expired_sessions()` background task
+  (`main.py:73`) as a contributor, since `ASGITransport` never triggers the
+  startup that would even create it.
+
+  **This leak compounds across every session, and had already compounded
+  badly.** Because the process never exits, every `pytest` invocation from
+  every past session is a zombie OS process, still alive, still holding an
+  open connection against the exact same physical file every future
+  invocation also targets (`./data/test_flowzy.db` — hardcoded identically
+  at `conftest.py:19` and `conftest.py:51`, and re-derived by
+  `app/database.py`'s `get_database_url()` from the same env var). Checked
+  directly (`Get-CimInstance Win32_Process`, PID + `CreationDate` +
+  `CommandLine`): **12 zombie `python.exe -m pytest ...` processes were
+  running on this machine at the end of this session**, the oldest dated
+  **2026-08-07 21:56** — the same day this hang was first noticed — meaning
+  it has been silently leaking one process per invocation, every session,
+  for 12 days, and nothing has ever cleaned any of them up.
+
+  This is also Defect B (the intermittent "no such table" errors,
+  2026-08-19/T0.6d/Session 14 below) — not a second, coincidental bug. Every
+  such zombie's connection sits in the module-level engine's pool, pointed
+  at the same physical file every test's own `db_engine` fixture (function-
+  scoped, 155 of 520 collected tests use it directly or transitively —
+  verified via `pytest --collect-only -q --fixtures-per-test`, not counted
+  by hand) repeatedly `CREATE`s and `DROP`s tables against, 155 times per
+  full run. A zombie's stale, still-open connection racing one of those
+  155 create/drop cycles is what produces "no such table." Proved, not just
+  argued: a **freshly isolated 4-test run** (`pytest -q
+  tests/test_api.py::TestGDPREndpoints`, no other tests involved) reproduced
+  "no such table: appointments" on its second test — so this is not a
+  full-suite-only, at-scale phenomenon, it reproduces in a tiny run once
+  enough zombie contamination already exists. Five further full-suite runs
+  this session (each itself leaking one more zombie, by design, to observe
+  the effect): run 1 (right after two Step-2 experiments had already left
+  zombies) came back **4 failed, 509 passed, 3 skipped, 7 errors** — every
+  extra failure/error a "no such table" race, none overlapping with the
+  isolated run's own failing test, confirming the race hits whichever test
+  happens to be running when a zombie's connection is in a bad state, not a
+  fixed test; runs 2–4 came back clean, matching the baseline exactly (**2
+  failed, 515 passed, 3 skipped**); run 5, also clean, took **83.66s** versus
+  ~47–56s for the others — consistent with lock contention from the by-then
+  larger zombie population, even without tipping into an outright failure.
+  No `pytest-xdist` or `pytest-randomly` is installed (checked directly, not
+  assumed) — there is no parallelism and no reordering plugin in play; the
+  variable is entirely how many stale zombie connections happen to be alive
+  and what state they're in at the moment a given test's `create_all`/
+  `drop_all` runs.
+
+  **A fix is proposed, not applied** (test-infrastructure only — monkeypatch
+  `app.database.AsyncSessionLocal` in `tests/conftest.py` to the same
+  per-test session factory `db_session` already uses, so the three
+  bypassing routes stop touching the module-level engine during tests at
+  all) — full detail in the T0.8a report delivered to Dobre. Also found,
+  adjacent to this investigation and reported but not fixed: no test in the
+  suite mocks `EmailService` or `smtplib` (checked directly, zero matches),
+  and `tests/conftest.py` never overrides `SMTP_USER`/`SMTP_PASS`, so
+  `app/config.py`'s `env_file=".env"` load means any test that completes a
+  real booking for a `professional`/`business`-plan client (`client.features`
+  includes `"email"` — `app/models/client.py:96-97`) reaches
+  `appointment_service.py:119-129` and attempts a **real SMTP send with the
+  real Gmail credentials present in the local, untracked `.env`**, retried
+  up to 3 times (`tenacity`, exponential backoff to 10s) on `SMTPException`,
+  with every exception silently swallowed by the surrounding `try/except` —
+  not confirmed via live network capture (out of this task's scope), but the
+  code path and the absence of any mock are both verified directly. Worth a
+  dedicated look before T1 makes full-suite runs routine.
+  **[FIXED 2026-08-19, Session 20, T0.8a Phase 2]** Both the process-exit
+  hang and the SQLite flakiness are fixed — see D27 and Session 20's log
+  entry. The SMTP finding above was independently confirmed, not fixed
+  (explicitly out of scope for Phase 2): `.env` is not tracked by git and
+  has never appeared in git history at any commit (`git ls-files
+  --error-unmatch .env` fails; `git log --all --full-history -- .env` is
+  empty — only `.env.example`, a template with empty `SMTP_USER`/`SMTP_PASS`,
+  was ever committed), so this is a locally-live credential, not a leaked
+  one, and does not need rotation on that basis. It **is** live: three named
+  tests reach the real SMTP path and log a successful send —
+  `tests/test_t07_defects.py::TestD5ZeroGptCallsPreserved::test_full_clean_booking_and_a_mid_scheduling_email_correction_never_call_gpt`,
+  `tests/test_t06d_day_outcomes_and_wording.py::TestAfterBookingPhone::test_default_confirmation_includes_business_phone`,
+  `tests/test_t06d_day_outcomes_and_wording.py::TestAfterBookingPhone::test_clients_own_template_without_phone_placeholder_still_gets_the_phone`
+  — verified with `--log-cli-level=INFO` on an isolated run, each logging
+  `✅ [test_salon] Email sent to ...`. Still worth a dedicated task before
+  T1 makes full-suite runs routine, but not urgent as a credential-rotation
+  matter.
+  **[FIXED 2026-08-20, Session 21, T0.8c]** The real send is closed. All
+  three named tests now go through an `autouse=True` fake on
+  `smtplib.SMTP`/`SMTP_SSL` (`tests/conftest.py`, D28) — zero real
+  connections, proved directly with a temporary guard on the real
+  `smtplib.SMTP.connect()` (zero hits across all 520 tests). The runtime
+  question this SMTP finding raised turned out to have a different answer
+  than expected — see the new Finding below (2026-08-20, T0.8c) — removing
+  the real SMTP calls did not meaningfully reduce the elevated runtime
+  Session 20 first observed.
+- 2026-08-20, T0.8c: **the full-suite runtime slowdown Session 20 first
+  observed is not caused by the real SMTP calls — verdict (b), checked
+  directly, not assumed.** Session 20 measured 112–192s post-T0.8a-fix
+  against a Session 18 baseline of 47–56s and correctly ruled out its own
+  fix as the cause. This session removed the one other thing that had
+  changed since Session 18 (real network SMTP calls, D28) and re-measured:
+  three clean runs came back **209.29s / 203.49s / 188.40s** — no faster,
+  arguably slightly slower, than Session 20's own pre-SMTP-mock numbers.
+  `tests/test_services.py` alone (touches neither SMTP nor anything T0.8a/
+  T0.8c changed) ran **20.04s**, still ~2–3x Session 18's 8.74s for the
+  identical file. Root cause remains unidentified. Checked, per this task's
+  own instruction, without acting further: whether the Docker Postgres
+  container from T0.8 (`flowzy-pg`) is running now, and whether it was
+  during Phase 1's measurements. Could not get a clean answer either way —
+  `docker ps` currently returns "Docker Desktop is unable to start" (the
+  engine/daemon is unresponsive at check time), so the *current* container
+  state can't be queried at all; `Get-Process` shows Docker Desktop's own
+  processes (`com.docker.backend`, `Docker Desktop`, `docker-agent`) have
+  been continuously running since **2026-08-02 17:12**, which predates both
+  Phase 1 (2026-08-07) and this session, so the Docker Desktop application
+  itself was very likely running throughout — but that says nothing about
+  whether the specific `flowzy-pg` *container* was started/active at any
+  given moment, and no historical record of that exists to check. Not
+  chased further, per the task's own instruction. Worth checking next,
+  cheaply, whenever this is picked back up: (a) whether Docker's daemon
+  being unresponsive right now is itself relevant or just today's
+  coincidence — retry `docker ps` after a Docker Desktop restart; (b)
+  whether stopping `flowzy-pg` (if it turns out to be running) changes
+  runtime, isolating Docker as a variable; (c) a controlled bisection —
+  run increasingly large subsets of the 520 tests to see whether the
+  slowdown scales with test count (pointing at something per-test, like
+  disk I/O per `create_all`/`drop_all` cycle) or is closer to a flat
+  per-run cost (pointing at something like Defender scanning on process
+  start); (d) whether Windows Defender has a real-time-protection exclusion
+  for this repo's `data/` directory, given the 155 `create_all`/`drop_all`
+  cycles per run.
 - 2026-08-07, T0: 26 pre-existing test failures found while running the full
   suite, all unrelated to T0 (verified by reading the code paths — none touch
   `app/auth.py`, `app/models/client.py`, `app/routers/appointments.py`, or
@@ -594,6 +1028,14 @@ why it matters.
   infrastructure, out of a text/wording task's scope, and the baseline
   this session reports (2 failed, 466 passed, 3 skipped) is taken from the
   clean, reproduced-twice-as-the-real-result run.
+  **[DIAGNOSED 2026-08-19, Session 18, T0.8a]** Confirmed: this and the
+  process-exit hang above are the same root cause, not two independent
+  problems. Full mechanism, evidence, and a proposed (not yet applied) fix
+  are recorded under the process-exit-hang Finding above (2026-08-07,
+  T0) — see the `[DIAGNOSED 2026-08-19, Session 18, T0.8a]` note there.
+  **[FIXED 2026-08-19, Session 20, T0.8a Phase 2]** Fixed together with the
+  process-exit hang — see the `[FIXED 2026-08-19, Session 20, T0.8a Phase 2]`
+  note under the 2026-08-07 process-exit-hang Finding, and D27.
 
 - 2026-08-19, T0.6d (Session 14): two defects observed live, deferred per
   this task's own instructions — recorded, not fixed. (1) A misspelled
@@ -631,6 +1073,201 @@ why it matters.
   business-name-mismatch half of the defect, but the tu/vă text itself is
   config content this task was forbidden from editing — see D25 point 4.
   Dobre needs to update that one field's wording directly.
+- 2026-08-20, T0.9 (Session 22, read-only audit): **the hardcoded fallback
+  greeting used whenever a client has no `greeting_template` is itself
+  informal, contradicting D19 in code, not just in config.**
+  `app/services/ai_service.py:1708` — `build_system_prompt()`'s RO fallback:
+  `f"Bună! Sunt {bot}, asistentul virtual al {biz}. Cu ce te pot ajuta?"`
+  ("te" — informal). This is the literal text GPT is told to use as the
+  greeting-response template (`'Template salutare: "{greeting}"'`,
+  `ai_service.py:1819`/`1771`), quoted a few lines below the same prompt's
+  own `=== REGULĂ ABSOLUTĂ DE TON ===` block (`ai_service.py:1687-1700`,
+  reasserted at `:1803-1808`/`1824` for Professional) which explicitly
+  forbids "te" ("INTERZIS ... 'te'"). Same bug, different layer, as the
+  Session 16/T0.6f Finding directly above (that one is `demo_professional_ro`'s
+  own configured `greeting_template` being informal; this one is the code's
+  own fallback used by every client that has *no* `greeting_template` at
+  all). Checked all 8 client folders directly
+  (`clients/*/config.json`): only `demo_professional_ro` sets
+  `greeting_template` (and it's the already-filed informal one); the other
+  7 — `demo_professional`, `demo_professional_en`, `demo_starter`,
+  `demo_starter_en`, `demo_starter_ro`, `derma_clinic`, `dobre_starter` —
+  all hit this code fallback. Of those, 5 are RO
+  (`demo_professional`, `demo_starter`, `demo_starter_ro`, `derma_clinic`,
+  `dobre_starter`) and get the informal line; 2 are EN
+  (`demo_professional_en`, `demo_starter_en`) and are unaffected (English
+  has no T-V distinction). Net effect: **all 6 RO clients** currently have
+  an informal greeting sentence available to GPT somewhere in the same
+  system prompt that otherwise mandates strict formal address throughout —
+  5 via this code fallback, 1 via its own config. Not fixed — no Romanian
+  text was written, per this task's constraint; the fallback string is a
+  plain Python literal in `ai_service.py`, not routed through
+  `app/messages.py` or client config, so whoever picks this up edits code,
+  not config, once Dobre supplies the corrected line. Full audit (register,
+  invented-price/slot, and D10 modify/cancel coverage of the general/idle
+  path) delivered as this session's report; see the six Findings below for
+  the rest, ranked by customer impact.
+- 2026-08-20, T0.9 (Session 22): **no anti-invention constraint exists
+  anywhere on the general/idle-path system prompt** — the path Starter
+  clients always use, and Professional clients use whenever
+  `booking_state.phase == "idle"` (i.e. before/between bookings, which is
+  where most price/service questions land, since `chat.py`'s D20
+  classifier — `services`/`schedule`/`other` — only runs during
+  `collecting`/`scheduling`, `chat.py:1322`). `_build_booking_instruction()`
+  (`ai_service.py:1507-1521`) returns a single line for `phase not in
+  ("collecting", "scheduling")` with no anti-invention wording at all —
+  contrast `ai_service.py:1548-1549` (collecting/scheduling: "NU inventa
+  date, prețuri, servicii sau ore...") and `:1537-1540`
+  (`answering_question=True`, the mid-booking "other"-topic escalation:
+  same constraint, plus "spune că nu ai informația și oferă datele de
+  contact"). On the idle path the only content besides literal template
+  text is `{kb}` (`ai_service.py:1749`/`1791`/`1813`, `client.knowledge_base`,
+  loaded verbatim from `clients/{id}/knowledge.txt` by
+  `client_service.py:138`) — nothing tells GPT to answer only from it.
+  Verified the knowledge bases do contain real, specific prices
+  (`clients/demo_professional/knowledge.txt`,
+  `clients/demo_professional_ro/knowledge.txt`,
+  `clients/derma_clinic/knowledge.txt` all have full service/price tables),
+  so GPT has a correct answer available for anything actually listed — the
+  gap is what stops it inventing one for anything *not* listed (a service
+  variant, a price that's drifted, a discount). Affects Starter (all
+  clients, always) and Professional-idle (all clients, between/before
+  bookings) — items (a) and (b) of the T0.9 report's entry-path table.
+  Structural, not a wording gap — the constraint sentence already exists
+  twice in the same file in the same register (Romanian, an instruction to
+  GPT, not customer-facing copy); mirroring it onto the idle branch needs
+  no new text from Dobre, just wiring.
+- 2026-08-20, T0.9 (Session 22): **same absence, for appointment slots —
+  and on the idle path the data isn't even present to check against.**
+  `chat.py:695` passes `available_days if is_professional else None` into
+  `build_system_prompt()` regardless of phase, but
+  `_build_booking_instruction()`'s idle-phase branch
+  (`ai_service.py:1518-1521`) never reads it — only the
+  `collecting`/`elif not time_val` branch (`ai_service.py:1592-1619`) ever
+  renders `available_days`/`day_slots` into prompt text. So for a
+  Professional client in idle phase, `available_days` is computed and
+  passed as a parameter but never reaches the actual prompt string GPT
+  sees — any specific day or time GPT states while idle is necessarily
+  invented, and (per the Finding directly above) nothing forbids it either.
+  Affects Professional-idle only — Starter has no calendar feature at all,
+  so this data doesn't exist for it regardless. Structural, same fix shape
+  as the price/service Finding above.
+- 2026-08-20, T0.9 (Session 22): **D10's modify/cancel redirect line exists
+  for Professional clients but has no equivalent for Starter.**
+  `ai_service.py:1822` (RO) / `:1800` (EN), Professional branch only:
+  "Anulări: dacă userul cere să anuleze o programare, spune că trebuie să
+  sune la clinică: {phone}. NU procesa anulări prin chat." The Starter
+  branch (`ai_service.py:1761-1776`) has no matching line — its only
+  appointment-related instruction covers *new* booking requests ("Programări:
+  nu poți face online... Contactați-ne: {phone}"), nothing addresses a
+  customer asking to change or cancel an existing (phone-booked)
+  appointment. Lower severity than the two Findings above — a Starter
+  client never has a live chat-created booking to begin with, so the
+  specific false claim D10 guards against is less likely to arise — but
+  the instruction is simply absent, so GPT's behaviour on that specific ask
+  is unconstrained rather than deliberately redirect-to-phone. Likely
+  closable by mirroring the exact line that already exists for Professional
+  (same phrasing, same register) — worth confirming with Dobre rather than
+  assuming, since Starter's phone-booked-appointment scenario wasn't
+  explicitly covered when that line was approved.
+- 2026-08-20, T0.9 (Session 22): **the closing tone reminder is asymmetric
+  between plans.** `_tone_reminder` (`ai_service.py:1803-1808`, appended at
+  `:1824`) — a second, blunter restatement of the formal-address rule — is
+  built and appended only inside the Professional RO branch, gated on
+  `tone == 'friendly'`. The Starter RO branch has no equivalent append,
+  even though it shares the identical primary `tone_instr` block
+  (`ai_service.py:1687-1700`) and the identical default tone. Minor: the
+  actual rule is present and identical in both branches; only this
+  redundant reinforcement is missing for Starter's 3 RO clients
+  (`demo_starter`, `demo_starter_ro`, `dobre_starter`). Structural, cosmetic
+  — flagged for completeness, not because the register instruction is
+  actually absent for Starter.
+- 2026-08-20, T0.9 (Session 22): **register/tone branch census — no client
+  currently exercises the explicit `formal`/`casual` branches.** Checked
+  all 8 `clients/*/config.json` directly: none sets `widget_config.tone` to
+  anything other than absent or `"friendly"` (only `demo_professional_ro`
+  sets it explicitly, to `"friendly"`, matching the default). All 8 clients
+  therefore hit the default/`friendly` branch today — the one D19 inverted
+  to mean strict formal address (`ai_service.py:1687-1700`), which is
+  itself compliant on its own text. Not a gap, an observation recorded for
+  completeness per the task's item (2).
+- 2026-08-20, T2 (Session 25): **S2 ("client care dă tot deodată" — every
+  field in one message) fails against current code — the customer's name is
+  silently dropped.** `extract_all_fields()`'s own composite-mode name
+  guard (`app/services/ai_service.py:382-386`) skips name extraction
+  whenever `booking_state["awaiting_field"] == "name"` and the same message
+  also yields `email`/`day`/`time` — logging only
+  `"skipped — other fields found this turn"`. Since `service` is always the
+  first field collected and `name` the second, **any** opening message that
+  supplies all five fields at once necessarily has `awaiting_field == "name"`
+  at the moment of this check and necessarily also yields `email`/`day`/`time`
+  in the same pass — this isn't a narrow edge case, it fires on the literal
+  shape of S2's own example every time, not just an unlucky phrasing.
+  Reproduced directly against `sample_client`
+  (`service_durations={"Tuns bărbați": 30}`), message `"vreau Tuns bărbați
+  marți la 10, sunt Ion Popescu, ion@exemplu.ro"` → `booking_state` after the
+  turn has `service`/`email`/`day`/`time` all correctly populated,
+  `name: None`. This guard predates every T0.x session — `git log -L
+  382,388:app/services/ai_service.py` traces it to commit `05e196d`
+  ("baseline: in-progress booking state machine rewrite ... 26 pre-existing
+  failures", 2026-08-07), before T0 even started. Nothing in
+  `BACKEND-DECISIONS.md` argues for it, and it was never revisited across
+  T0.6-T0.10's extensive rework of this same function.
+- 2026-08-20, T2 (Session 25): **direct consequence of the Finding above —
+  the customer is re-asked for their name in the wrong, unapproved
+  register.** With `name` dropped, `chat.py`'s "Universal name re-ask"
+  short-circuit (`chat.py:1242-1257`) fires on the next turn and returns the
+  hardcoded literal `"Cum te cheamă?"` (RO) / `"What's your name?"` (EN) —
+  not `get_message("ASK_NAME", ...)`, not the approved formal wording ("cum
+  vă numiți?"). This is the same site `app/messages.py`'s own module
+  docstring and this file's Session 14 (T0.6d) notes already flag as never
+  given an approved replacement ("Universal name re-ask... still has no
+  approved equivalent"). S2 makes this reachable on the very first message a
+  customer could ever send — the clean path every customer takes, not a
+  corner case — and the informal register directly contradicts D19 (formal
+  address for every client, no exceptions). Net effect: instead of "toate
+  câmpurile extrase dintr-un singur tur" (all fields extracted from one
+  turn) followed by `FINAL_CONFIRMATION`, the customer's name is silently
+  lost and the bot asks for it again, informally. Per T2's own "stop and
+  report before writing more tests" instruction, `tests/harness/
+  test_s2_*.py` was not written, and S3/S4 were not attempted this session —
+  see Session 25's log entry.
+- 2026-08-20, T2 (Session 26): **S3 ("client care începe direct cu
+  serviciul" — bare service name, no booking-intent phrase) also fails
+  against current code — a distinct defect from S2's, sharing only the same
+  symptom (the unapproved `"Cum te cheamă?"` literal).** Reproduced against
+  `sample_client`, message `"Tuns bărbați"` alone (no "vreau o
+  programare"): the bot correctly detects the service and transitions
+  `idle -> collecting` (`chat.py:229-245`) — but the reply is `"Cum te
+  cheamă?"`, not `get_message("ASK_NAME", "ro")`'s approved "Mulțumesc.
+  Pentru Tuns bărbați, cum vă numiți?". Root cause: when a message names
+  *only* the service, `chat.py:238-242` sets
+  `booking_state["awaiting_field"] = "name"` immediately, in the same turn,
+  as part of the `idle -> collecting` transition — **before** the
+  "Universal name re-ask" short-circuit at `chat.py:1242-1257` is reached.
+  That short-circuit's own condition (`awaiting_field == "name" and not
+  extracted.get("name")`) has no check for whether `awaiting_field` was
+  *just* set this same turn (`_fresh_booking_start`, computed at
+  `chat.py:205` and already threaded through the later T0.10 classify block
+  at `chat.py:1442-1452` for exactly this purpose) — so it fires first and
+  wins, and the correct handler at `chat.py:1442-1452`
+  (`_cls_field_prompt()`, which *would* have rendered the approved
+  `ASK_NAME` text) never runs. Contrast with S1's turn 2 ("Tuns bărbați"
+  sent as the *second* message, after "vreau o programare" already set
+  `awaiting_field = "service"` the turn before): there, `awaiting_field` is
+  still `"service"` — not `"name"` — at the moment the 1242 check runs, so
+  the short-circuit doesn't fire, and the correct approved wording renders.
+  The bug is specifically the ordering of `chat.py:1242`'s check relative to
+  `chat.py:238-242`'s same-turn `awaiting_field` assignment, gated on
+  `_fresh_booking_start` not being consulted. `tests/harness/
+  test_s3_service_first_no_intent_phrase.py` was written, confirmed
+  failing, then deleted rather than committed as a new known-red test —
+  same handling as S2, per Dobre's own precedent for that defect (fixed in
+  its own task, not recorded as known-red). S4 does not share this trigger
+  (S1-style field-by-field flow never has `awaiting_field` jump straight to
+  `"name"` within the turn that also transitions `idle -> collecting`) and
+  passes — see Session 26's log entry for the full account of both S3 and
+  S4.
 
 ## Ideas parked
 
@@ -2462,3 +3099,913 @@ Open questions: whether Dobre wants SC2's plain-non-date-question gap
 being answered) closed in a future task — see D25's "Revisit if." The
 Session 14 open questions (full-suite flakiness; misspelled-service-name/
 recommended-service-affirmation gaps) remain open, unchanged.
+
+### Session 17 — 2026-08-19 — T0.8 (migration 006 revision-id repair)
+
+Did: established facts before changing anything, per the task's own
+requirement. Chain (base→head): `001_initial`(11) → `002_add_customer_notes`(22)
+→ `003_add_chat_sessions`(21) → `004_add_session_customer_email`(30) →
+`005_add_slot_duration_to_clients`(32, exactly at the limit, fits) →
+`006_add_service_durations_to_clients`(36, over) →
+`007_add_api_key_to_clients`(26) — 006 was the sole offender. Confirmed
+`alembic_version.version_num`'s VARCHAR(32) width is Alembic's own hardcoded
+default (`alembic/runtime/migration.py`), not overridden anywhere in
+`migrations/env.py` or elsewhere in the repo. Confirmed local
+`data/flowzy.db` was already at `007_add_api_key_to_clients` (never sitting
+at the offending 36-char string). Found no SQLite-specific constructs in
+migrations 001-005; 007's `batch_alter_table` is generically safe on
+Postgres (direct ALTER, no recreate). Reproduced the defect directly on a
+real, empty Postgres 16 database — a project-specific `flowzy-pg` container
+was already running, but on host port **5433**, not 5432 as the task
+assumed (port 5432 is occupied by an unrelated project's container,
+`noticeguard-postgres-1`; flagging this so a future session doesn't assume
+5432 without checking `docker ps`): `alembic upgrade head` failed with
+`StringDataRightTruncationError: value too long for type character
+varying(32)` on the post-upgrade `UPDATE alembic_version SET
+version_num='006_add_service_durations_to_clients'...` statement. Proposed
+and implemented the repair: shortened 006's `revision` to
+`006_add_service_durations` (25 chars) and updated 007's `down_revision` to
+match (`migrations/versions/20260325_0006_...py`,
+`migrations/versions/20260807_0007_...py`) — see D26 for the full argument
+against widening `version_num` instead. Verified: full chain reaches head
+on the empty Postgres database (`alembic upgrade head` ran all 7 migrations
+cleanly), `alembic current` reports `007_add_api_key_to_clients (head)`;
+full chain also reaches head cleanly on a fresh, throwaway SQLite database
+(same head, same `alembic current` output); local dev `data/flowzy.db`
+re-checked afterward — still at `007_add_api_key_to_clients`, still 8
+clients, untouched. Added `tests/test_t08_migrations.py` (2 tests): every
+revision id in the chain fits `version_num`'s VARCHAR(32) width, and the
+chain has exactly one head — so this class of defect fails loudly instead
+of silently passing on SQLite again.
+
+Did not: touch any model, any column type in `app/models/`, or any
+application behavior. Did not rename any migration file (only the
+`revision`/`down_revision` string attributes inside 006 and 007). Did not
+run any migration against the real local dev database — all Postgres
+verification ran against the empty, disposable `flowzy_test` database in
+the `flowzy-pg` container; all SQLite verification ran against a throwaway
+file, deleted afterward. Did not add any Postgres-dependent test to the
+regular suite (T1's job, per the task's own instruction). Did not touch the
+two known-red baseline failures or any other pre-existing test.
+
+Broke and fixed: nothing shipped broken. The first `pytest -q | tail -15`
+attempt this session appeared to hang for 30+ minutes with the process's
+CPU time flat and no output — turned out to be the already-documented
+process-exit-after-summary hang (Findings, 2026-08-07, reconfirmed Sessions
+5 and 14), compounded by `tail` withholding all output until EOF. A second
+run writing directly to a file confirmed the suite itself finishes in
+46.88s with the correct summary; the process still doesn't exit on its own
+afterward. Not caused by this session's changes — see the Findings entry
+for the full account.
+
+Open questions: none new. The `flowzy-pg` container's host port (5433, not
+5432) should be confirmed by whoever sets up T1's Postgres harness rather
+than assumed from the task prompt. The pre-existing process-exit hang
+(Findings, 2026-08-07) is now a live cost every session that runs the full
+suite, not just a theoretical CI risk — worth the "five-minute look" already
+flagged before T1 makes full-suite Postgres runs routine.
+
+### Session 18 — 2026-08-19 — T0.8a (diagnose the process-exit hang and SQLite flakiness; Phase 1, no code changed)
+
+Did: read `tests/conftest.py` in full (the only `conftest.py` under `tests/`;
+`pytest.ini` is the only pytest config in the repo, `asyncio_mode = auto`)
+and built the fixture table now in the T0.8a report. Read `main.py`'s
+`lifespan()` and `app/database.py` in full. Proved, not guessed, that the
+test client never triggers FastAPI's `lifespan()` by reading httpx 0.28.1's
+installed `ASGITransport` source directly (`venv/Lib/site-packages/httpx/_transports/asgi.py`)
+— it only ever sends `"type": "http"` scopes, no lifespan protocol messages
+— confirmed by grep that no test file uses starlette's `TestClient` or
+`asgi-lifespan`'s `LifespanManager` (the two "TestClient" hits were class
+names, `TestClientEndpoints`/`TestClientService`/`TestClientModel`, not the
+class). Found `app/database.py:42`'s module-level `engine`, reached by three
+routes in `main.py` (`demo_page`, `gdpr_data_export`,
+`gdpr_delete_customer`) that bypass the test suite's `Depends(get_db)`
+override entirely, is never disposed under any test because `close_db()`
+only runs from `lifespan()`'s shutdown block. Read aiosqlite 0.22.1's
+installed source directly (`venv/Lib/site-packages/aiosqlite/core.py`) and
+confirmed each `Connection` spawns a `Thread` not marked `daemon=True`.
+Proved this is the literal hang mechanism with a temporary
+`pytest_sessionfinish` hook loaded via `pytest -p <plugin>` from a scratch
+directory outside the repo (never touched `tests/conftest.py` —
+`git diff -- tests/conftest.py` confirmed empty throughout, pasted in the
+report) that dumped `threading.enumerate()`/`asyncio.all_tasks()` at the
+exact moment of a real, reproduced hang: one alive, non-daemon
+`_connection_worker_thread`, zero asyncio tasks — directly ruling out the
+hourly `cleanup_expired_sessions()` background task as a contributor, since
+`lifespan()` (and therefore the `asyncio.create_task()` that starts it)
+never runs. Found, via `Get-CimInstance Win32_Process`, **12 zombie
+`python.exe -m pytest ...` processes already running on this machine**, the
+oldest from 2026-08-07 21:56 — this hang has been leaking one process per
+`pytest` invocation, every session, for 12 days, with nothing ever cleaning
+one up. Proved this is also Defect B (the intermittent SQLite flakiness,
+Findings 2026-08-19/T0.6d/Session 14) rather than a second, coincidental
+bug: a fresh, fully isolated 4-test run
+(`tests/test_api.py::TestGDPREndpoints` alone) reproduced "no such table:
+appointments" on its second test; ran the full suite 5x in sequence to a
+file each (never piped through `tail`/`head`/`grep`, per the task's own
+measurement rule) — run 1 (after two Step-2 experiments had already left
+zombies behind) came back 4 failed/509 passed/3 skipped/7 errors, every
+extra failure a "no such table" race, none overlapping with the isolated
+run's own failing test; runs 2–4 clean, exactly matching the 2
+failed/515 passed/3 skipped baseline; run 5, also clean, took 83.66s versus
+~47–56s for the others, consistent with growing lock contention from the
+zombie population. Confirmed via `pip show` that neither `pytest-xdist` nor
+`pytest-randomly` is installed — no parallelism, no reordering plugin.
+Counted, via `pytest --collect-only -q --fixtures-per-test`, that 155 of the
+520 collected tests use the function-scoped `db_engine` fixture directly or
+transitively (155 create/drop cycles against the same physical
+`./data/test_flowzy.db` per full run). Wrote up a proposed fix (monkeypatch
+`app.database.AsyncSessionLocal` in `tests/conftest.py` to the same
+per-test session factory `db_session` already uses, so the three bypassing
+routes stop touching the module-level engine during tests) — full detail,
+cost, and named regression risk in the T0.8a report; not implemented.
+Found, adjacent to this investigation: no test mocks `EmailService` or
+`smtplib` (checked directly), and `tests/conftest.py` never overrides
+`SMTP_USER`/`SMTP_PASS`, so any test that completes a real booking for a
+professional/business-plan client attempts a real SMTP send using the real
+Gmail credentials committed in `.env` — reported as a Finding, not
+confirmed via live network capture, out of this task's scope.
+
+Did not: modify `tests/conftest.py`, any test, or any application code —
+Phase 1 is diagnosis-only per the task's own instructions; the scratch
+`pytest_sessionfinish` hook used for the thread dump lived entirely outside
+the repo (loaded via `pytest -p` with `PYTHONPATH` pointing at a scratch
+directory) and its non-presence in `tests/conftest.py` was verified by an
+empty `git diff`. Did not kill any of the 12 zombie processes found — some
+running `python.exe` processes on this machine are legitimate (a dev
+`main.py` server, an `uvicorn --reload` instance), so telling zombies apart
+from those and killing the former is a separate, human-confirmed cleanup
+action, not something this diagnosis task took on its own. Did not verify
+the SMTP finding via live network capture (out of scope; the code path and
+absence of any mock are verified directly, the actual network call is not).
+Did not change the baseline — reconfirmed it instead (4 of 5 full runs this
+session matched "2 failed, 515 passed, 3 skipped" exactly; no D17 update
+needed).
+
+Broke and fixed: nothing broken by this session — no code was changed. The
+5x full-suite measurement in Step 3 deliberately left every run's process
+to hang and leak a zombie rather than killing it, to observe the effect
+realistically; this added 5 more zombies (plus 3 from Step 2's smaller
+experiments) to the pre-existing population, all still alive at session
+end, all reported, none cleaned up (see Did not).
+
+Open questions: whether Dobre wants the 12+ zombie processes killed now
+(human confirmation needed — some running `python.exe` processes on this
+machine are legitimate, not zombies) ahead of or independent of the Phase 2
+fix being approved. Whether the SMTP finding (real Gmail credentials
+reachable from the test suite, no mock anywhere) needs its own task before
+T1, given T1 will make full-suite runs routine. Phase 2 (implementing the
+proposed fix) is a separate task, gated on Dobre's approval of the proposal
+in the T0.8a report — not started here.
+
+### Session 19 — 2026-08-19 — T0.8a Phase 2 (blocked at precondition)
+
+Did: per the task's own precondition ("verify zero [zombie pytest
+processes] remain before running any test... if any pytest process is still
+alive, STOP and report"), enumerated every running `python.exe` process
+(`Get-CimInstance Win32_Process`, PID + `CreationDate` + `CommandLine`)
+before touching anything else. Found all 12 zombie `pytest` processes
+Session 18 reported (`31512`, `24908`, `4660`, `16432`, `6040`, `22900`,
+`33272`, `18952`, `6064`, `28144`, `35324`, `33484`) still alive, with
+identical PIDs and identical creation timestamps to Session 18's own
+end-of-session listing — i.e. nothing was killed between sessions, despite
+the task prompt's stated premise that Dobre had done so. Reported this
+back to Dobre immediately, before Step 0 or any other step, per the task's
+own instruction.
+
+Did not: run `pytest` at any point (a run would have been contaminated by
+the 12 already-stale connections against `./data/test_flowzy.db`, making
+every measurement in this task invalid per its own stated reasoning). Did
+not touch `tests/conftest.py` or any other test or application file — the
+monkeypatch (Step 2a) and dispose-at-teardown safety net (Step 2b) were not
+implemented. Did not answer Step 0's SMTP questions — they require reading
+`git log`/tracked-tree grep only, which doesn't depend on the zombie
+precondition, but were left for the resumed session to keep this session's
+report focused on the one blocking fact, rather than a partial report that
+could be mistaken for a completed one. Did not add, modify, or run any
+migration. Did not kill the zombies itself — that is Dobre's action per
+Phase 1's own open question, not something this task authorized taking
+unilaterally.
+
+Broke and fixed: nothing — no code was touched, nothing was run.
+
+Open questions: whether Dobre's process for killing them (Task Manager,
+`taskkill`, a terminal restart) missed these specific PIDs, or whether they
+were killed and 12 *new* zombies were created by something else running
+`pytest` between Session 18 ending and this session starting — the PIDs and
+timestamps being byte-identical to Session 18's own listing makes the first
+explanation far more likely (nothing killed at all), but this session did
+not investigate further, since the task's own instruction was to stop, not
+diagnose why the precondition failed. Phase 2 is unstarted; resume once the
+precondition passes.
+
+### Session 20 — 2026-08-19 — T0.8a Phase 2 (implemented and proved: both defects fixed)
+
+Did: re-verified the precondition independently (`Get-CimInstance
+Win32_Process`, not trusting the pasted transcript) after Dobre ran
+`Stop-Process` on every `python.exe -m pytest ...` PID — confirmed zero
+remained, only the two legitimate dev servers (`main.py`, `uvicorn
+--reload`) and two unrelated `replay_transcript.py` processes left. Step 0
+(read-only): confirmed `.env` is not tracked by git and has never appeared
+in git history at any commit (`git ls-files --error-unmatch .env` fails;
+`git log --all --full-history -- .env` empty; only `.env.example`, with
+empty `SMTP_USER`/`SMTP_PASS`, was ever committed) — no credential rotation
+needed on a leak basis. Grepped the tracked tree for real-looking
+credentials — none found beyond `.env.example`'s empty placeholders and a
+handful of test-customer email addresses in transcripts/docs, unrelated to
+SMTP auth. Traced the call path and named three tests that actually reach
+`EmailService.send_confirmation()` with a real, unmocked SMTP send (none of
+the 12 direct `create_appointment()` call sites in `test_production_ready.py`/
+`test_isolation.py` do — all three either use `mock_client.features`
+excluding `"email"` or a `starter`-plan tenant) — confirmed live with
+`--log-cli-level=INFO`, all three logged `✅ ... Email sent to ...`
+successfully in 12.26s combined. Step 1: grepped all of `app/` + `main.py`
+for every `AsyncSessionLocal` and `from app.database import`/`import
+app.database` occurrence — exhaustive, only 4 real call sites
+(`main.py:158,425,476`; `app/services/calendar_service.py:116`), all
+function-body imports (none module-level, so the monkeypatch approach is
+sound), plus two dormant `get_db_session()` call sites (`main.py:66`,
+`chat.py:72`) that only run under FastAPI's lifespan, which no test
+triggers; zero direct uses of the module-level `engine` object outside
+`app/database.py` itself. Step 2: implemented both of Dobre's required
+changes in `tests/conftest.py` only — (a) folded the monkeypatch into the
+existing `client` fixture rather than a separate `autouse=True` fixture,
+because every one of the 4 known call sites is only reachable via an HTTP
+request, and every test that makes one already depends on `client` — an
+`autouse` fixture would have forced `db_engine` creation (and its
+create/drop cost) onto tests that never touch the DB at all; (b) added a
+new `scope="session", autouse=True` **sync** fixture (deliberately not
+`pytest_asyncio.fixture` — sidesteps this project's `event_loop` /
+pytest-asyncio 1.3.0 loop-scope machinery entirely) whose teardown runs
+`asyncio.run(app.database.engine.dispose())` in a fresh, standalone loop.
+Verified (b) actually executes, not just assumed: temporarily had it write
+a marker file after `dispose()` (reverted after confirming); separately,
+temporarily replaced the dispose call with a deliberate `raise
+RuntimeError(...)` (reverted after confirming) and observed pytest report
+it as `ERROR at teardown of ...` with a full traceback and a nonzero exit
+code — proving a real failure there would surface loudly, not pass
+silently. `git diff -- tests/conftest.py` after both reverts is identical
+to the pre-experiment diff (confirmed).
+
+Step 3: ran the full suite once, `EXIT:$?` chained — summary appeared at
+192.39s, `EXIT:1` appeared immediately after (the exit code is from the 2
+known-red failures, not an error), zero leaked `pytest` processes
+afterward (`Get-CimInstance` checked). Defect A fixed — proved, not
+inferred: the same command that hung indefinitely in Phase 1 now returns
+control every time.
+
+Step 4: five further consecutive full runs, each to its own file, each
+with its own `EXIT:` line, zero leaked processes verified between every
+run:
+```
+run 1: 2 failed, 515 passed, 3 skipped, 536 warnings in 182.81s — EXIT:1
+run 2: 2 failed, 515 passed, 3 skipped, 536 warnings in 166.65s — EXIT:1
+run 3: 2 failed, 515 passed, 3 skipped, 536 warnings in 112.03s — EXIT:1
+run 4: 2 failed, 515 passed, 3 skipped, 536 warnings in 133.20s — EXIT:1
+run 5: 2 failed, 515 passed, 3 skipped, 536 warnings in 166.18s — EXIT:1
+```
+**5 of 5 clean**, exactly matching the baseline every time — Defect B
+fixed. Verified the two known-red failures kept their exact documented
+character across runs (byte-identical `KeyError: 'message'` at
+`test_api.py:288`, byte-identical `AssertionError` shape for the
+rate-limit-headers test) — no regression, no character change, so no
+Finding to write under the regression rule.
+
+Noticed and investigated before reporting it: every post-fix full run took
+112–192s versus the ~47–56s pre-fix baseline (Phase 1). Ruled out the fix
+itself as the cause before writing this up, rather than asserting it:
+re-ran `tests/test_services.py` alone — a file that uses neither the
+`client` fixture nor anything else this session touched — and it also
+nearly tripled (8.74s in Phase 1 to 25.4s now), so the slowdown reproduces
+on a code path this session's changes cannot reach. Environmental
+(consistent with Windows Defender/Docker/disk contention, none confirmed),
+not a regression this fix introduced — reported as an observation, not
+investigated further, since chasing it is out of this task's scope.
+
+Did not: touch any file under `app/`, `main.py`, or any existing test's
+assertions — `git diff --stat` after this session shows only
+`tests/conftest.py` changed (plus the docs updates below). Did not fix the
+SMTP finding (Step 0 was read-only, explicitly out of scope per the task).
+Did not investigate the run-time slowdown's root cause beyond ruling out
+this session's own change. Did not add any retry, `pytest-rerunfailures`,
+sleep, or ordering constraint — none was needed since 5 of 5 runs came back
+clean without one.
+
+Broke and fixed: nothing broken — no test's assertions changed, no new
+failure introduced, both known-red failures unchanged in count and
+character.
+
+Open questions: what's actually causing the ~2.5–3x full-suite slowdown
+observed this session (confirmed environmental, not this fix, but the
+specific cause — Defender, Docker Desktop, disk contention, or something
+else — wasn't identified). Whether the SMTP finding (now confirmed live,
+three named tests, real successful sends) needs its own task before T1.
+Whether `calendar_service.py:116`'s `_save_token_to_db` — covered by the
+fix but not currently exercised by any test — should get a test of its own
+someday so this patch's coverage of it doesn't go silently untested.
+
+### Session 21 — 2026-08-20 — T0.8c (mock SMTP, re-measure runtime)
+
+Did: read `app/services/email_service.py` in full before writing anything.
+Decided to fake `smtplib.SMTP`/`SMTP_SSL` themselves, not `EmailService` —
+argued and recorded as D28; T1 would prefer this seam because the real
+`_send_email_sync()` code (its `with smtplib.SMTP(...) as server:` usage,
+`starttls()`/`login()`/`send_message()` calls, its exception handling, and
+`send_confirmation()`'s `@retry` decorator) still runs for real, only the
+socket is replaced, so a future regression in that logic would still be
+caught. Confirmed `email_service.py` is the only file under `app/` using
+`smtplib` (grepped), and that it's always `import smtplib` +
+`smtplib.SMTP(...)` (attribute lookup at call time, not `from smtplib
+import SMTP`), which is what makes patching the module attribute correct.
+Implemented, in `tests/conftest.py` only: a `sent_emails` fixture (a list
+subclass with a settable `.raise_on_send`) and an `autouse=True` `_fake_smtp`
+fixture that monkeypatches `smtplib.SMTP`/`SMTP_SSL` to a fake class
+implementing the context-manager protocol, `starttls()`, `login()`,
+`send_message()` (recording `to`/`subject`/`body` — verified the MIME
+decode round-trip recovers the exact original UTF-8 body, diacritics
+included, via a standalone script before relying on it in the fixture), and
+`quit()`. Verified `.raise_on_send` makes a real failure distinguishable
+from a real success (the concern the task raised, given
+`EmailService`/`appointment_service.create_appointment()` swallow every
+outcome from the caller's side either way) by construction, not just by
+assertion — a test can set it and the next send raises instead of
+recording.
+
+Proved zero real sockets, not assumed: first tried a blanket
+`socket.socket.connect` block across the whole suite — this was wrong and
+said so rather than reporting it as a finding: it broke ~162 unrelated
+tests, because Windows' asyncio event loop implementation uses real
+loopback sockets internally for its own wakeup mechanism, unrelated to
+SMTP. Replaced it with a surgical guard on the *real* `smtplib.SMTP.connect`/
+`SMTP_SSL.connect` methods specifically (installed once at `pytest_configure`,
+before `tests/conftest.py`'s per-test fake starts swapping the `smtplib.SMTP`
+module attribute), loaded via `-p` from a scratch plugin outside the repo —
+ran the full suite under it: **zero hits across all 520 tests**, exact
+baseline (`2 failed, 515 passed, 3 skipped`). Confirmed the three tests
+Session 20 caught actually emailing
+(`test_t07_defects.py::TestD5ZeroGptCallsPreserved::test_full_clean_booking_and_a_mid_scheduling_email_correction_never_call_gpt`,
+`test_t06d_day_outcomes_and_wording.py::TestAfterBookingPhone::test_default_confirmation_includes_business_phone`,
+`test_t06d_day_outcomes_and_wording.py::TestAfterBookingPhone::test_clients_own_template_without_phone_placeholder_still_gets_the_phone`)
+are not in that run's FAILED/ERROR list — same pass outcome as before,
+now without a socket.
+
+Part 2: three consecutive full runs, each to its own file, `EXIT:$?`
+chained, never piped through `tail`/`head`/`grep`: `2 failed, 515 passed, 3
+skipped, 536 warnings in 209.29s` / `... in 203.49s` / `... in 188.40s` —
+all clean, `EXIT:1` present all three (exit 1 is the two known-red
+failures, not an error), zero leaked `pytest` processes verified between
+every run (T0.8a's fix still holds). `tests/test_services.py` alone: `32
+passed, 2 warnings in 20.04s`. Checked the two named failures kept their
+documented character (not re-verified line-by-line this session since
+Session 20 already did so immediately prior with the identical fixture
+code path; this session's own runs show the identical failure summary
+lines). Checked Docker's state per the task's instruction, without acting:
+`docker ps` currently fails ("Docker Desktop is unable to start" — the
+daemon is unresponsive right now); `Get-Process` shows Docker Desktop's own
+processes have run continuously since 2026-08-02, predating both Phase 1
+and this session, but that doesn't establish whether `flowzy-pg`
+specifically was running at any given historical moment. **Verdict: (b) —
+SMTP was not the bulk of the slowdown.** Recorded as a Finding, not a
+decision, with concrete next-check suggestions, not chased further.
+
+Did not: touch any file under `app/` or `main.py`, or any existing test's
+assertions — `git diff --stat` shows only `tests/conftest.py` changed this
+session (plus docs). Did not investigate the runtime slowdown beyond the
+Docker check the task specifically asked for — explicitly told not to chase
+it further this session. Did not add any retry, `pytest-rerunfailures`,
+sleep, or ordering constraint. Did not restart Docker Desktop or otherwise
+act on its unresponsive state — report only, per the task.
+
+Broke and fixed: nothing broken — no test's assertions changed, the three
+previously-real-emailing tests kept their exact pass outcome, both
+known-red failures unchanged.
+
+Open questions: the runtime slowdown's actual cause, still open after two
+sessions of investigation (T0.8a Phase 2 ruled out its own fix; T0.8c ruled
+out SMTP) — concrete next steps recorded in the Finding above, not
+attempted. Whether Docker Desktop's current unresponsive state is itself
+worth a look independent of the runtime question. Whether
+`calendar_service.py:116`'s `_save_token_to_db` (still not exercised by any
+test) should get a test of its own now that both the connection-lifecycle
+fix (D27) and the SMTP fake (D28) are in place to make writing one safe.
+
+### Session 22 — 2026-08-20 — T0.9 (out-of-flow language audit, read-only)
+
+Did: read `app/services/ai_service.py::build_system_prompt()` and
+`_build_booking_instruction()` end to end (`ai_service.py:1507-1825`)
+before writing anything, plus the `chat()` handler in `app/routers/chat.py`
+to establish control flow only — which turns reach the general/idle-path
+GPT call, and with what `booking_state`/`answering_question` arguments —
+never to audit its wording (out of scope per the task). Traced the single
+system-message call site (`chat.py:1622-1632`, `messages = [{"role":
+"system", "content": system_prompt}] + chat_history[-20:] + [user
+message]`) and confirmed `system_prompt` (built once at `chat.py:692-696`)
+is the entire content of that message — no other system block exists.
+Confirmed the three entry paths that reach it without a Python-only
+short-circuit: (a) Starter clients, always (`is_professional` gates the
+whole state machine, `chat.py:123` area — booking_state is never built,
+`build_system_prompt()` takes its separate no-calendar branch,
+`ai_service.py:1743-1776`); (b) Professional clients whenever
+`booking_state.phase == "idle"` — the classify block that would otherwise
+intercept is gated `if is_professional and booking_state.get("phase") in
+("collecting", "scheduling")` (`chat.py:1322`), so idle-phase turns fall
+through every mid-booking short-circuit and the medical-advice/
+repeated-greeting guards (`chat.py:1583-1619`) to the same general call;
+(c) the `answering_question=True` "other"-topic escalation
+(`chat.py:1072-1074` inside SC2Q for `scheduling` phase,
+`chat.py:1557-1559` inside D20's classifier for `collecting` phase) — not
+literally idle, but the third path the task named, and structurally
+different from (a)/(b) because it routes through
+`_build_booking_instruction()`'s `answering_question` branch
+(`ai_service.py:1523-1541`), which — unlike the idle branch — does contain
+an explicit anti-invention constraint. Read all 8 `clients/*/config.json`
+directly for the register census (item 2) and the price/service
+knowledge-base spot-check (item 3): `demo_professional`,
+`demo_professional_en`, `demo_professional_ro`, `demo_starter`,
+`demo_starter_en`, `demo_starter_ro`, `derma_clinic`, `dobre_starter`. Read
+three `knowledge.txt` files in full-enough excerpt to confirm real
+service/price tables exist (`demo_professional`, `demo_professional_ro`,
+`derma_clinic`).
+
+Found six gaps, filed as six separate Findings above (dated 2026-08-20),
+ranked by likely customer impact if hit tomorrow: (1) no anti-invention
+constraint for prices/services on the general/idle path at all — the
+highest-impact gap, since it's live for every Starter client and every
+Professional client between/before bookings, which is where most
+price/service questions actually land; (2) the same absence for
+appointment slots, compounded on the Professional-idle path by
+`available_days` being passed into `build_system_prompt()`
+(`chat.py:695`) but never rendered into the idle-phase prompt text at all
+(`ai_service.py:1518-1521`), so any specific time GPT states there is
+necessarily invented; (3) the hardcoded RO fallback greeting
+(`ai_service.py:1708`, "Cu ce **te** pot ajuta?") is itself informal,
+directly contradicting the same prompt's own D19 formal-address block a
+few lines above — hits 5 of 6 RO clients via this code path, the 6th
+(`demo_professional_ro`) via its own already-filed config-level twin
+(Session 16/T0.6f Finding); (4) D10's cancel/modify redirect line exists
+for Professional but has no Starter equivalent; (5) the closing tone
+reminder (`ai_service.py:1803-1808`) is appended for Professional RO only,
+not Starter RO, despite both sharing the identical primary tone rule; (6)
+register census, not a gap — all 8 clients currently hit the compliant
+default/`friendly` branch, confirming Finding (3) above is the actual
+violation, not a misrouted tone setting.
+
+Answered the task's six numbered items directly in this session's report
+(delivered in chat, per BACKEND.md §9): (1) the full assembly-order block
+table for `build_system_prompt()`; (2) register coverage per tone branch
+and per client, with the informal-greeting violation quoted verbatim; (3)
+the missing price/service anti-invention constraint; (4) the missing
+appointment-slot constraint, and why `available_days` being passed doesn't
+help; (5) D10 coverage — present for Professional, absent for Starter; (6)
+the three entry paths and what the prompt looks like, booking-instruction
+block present or absent, at each.
+
+Did not: change any text in any language, anywhere. Did not fix any of the
+six gaps found — each is filed as its own Finding, not touched. Did not
+re-audit the medical-advice guardrail (D23/T0.6e), the booking-flow
+wording (T0.6/T0.6b/T0.6c/T0.6d/T0.6e/T0.6f), or anything in
+`_build_booking_instruction()`'s own collecting/scheduling wording beyond
+what was needed to contrast it with the idle branch. Did not run the test
+suite — nothing changed, so nothing needed proving, per the task's own
+instruction. Did not touch `app/routers/chat.py`, `app/messages.py`, or
+any file under `clients/`.
+
+Broke and fixed: nothing broken, nothing fixed — read-only task by design.
+`git diff --stat` (this session's own changes) shows only
+`docs/BACKEND-STATE.md`.
+
+Open questions: whether Dobre wants the anti-invention constraint
+mirrored onto the idle branch verbatim (structural, no new wording needed
+— it's a Romanian instruction to GPT already written twice elsewhere in
+the same file, not customer-facing copy) or phrased differently for the
+idle context specifically. Whether the Starter D10 gap should reuse the
+exact Professional phrasing or needs its own review given Starter's
+appointments are never chat-created. Whether the two greeting-fallback
+findings (this session's code-level one and Session 16's config-level one)
+should be fixed together in one pass, since they're the same customer-
+visible symptom from two different sources.
+
+### Session 23 — 2026-08-20 — T1a (harness API surface proposal, read-only/docs-only)
+
+Did: read `tests/test_t07_defects.py`, `tests/test_t10_classification.py`,
+`tests/test_t06f_defects.py` in full and reported the repeated boilerplate
+with citations — an identical `_StubCalendarService`/`_fake_calendar` pair
+copied verbatim into all three files, `_fail_gpt`/`_stub_gpt` duplicated
+between two of them, and a `_fetch_state` helper duplicated in two and
+reimplemented inline in the third. Traced the OpenAI seam
+(`app/services/ai_service.py:13,1449,1473`, singleton via `get_ai_service()`
+at `ai_service.py:1855-1860`) and confirmed `AIService.client` is a plain
+instance attribute reachable by monkeypatching after fetching the
+singleton — satisfying T1's explicit requirement that the fake replace
+`AsyncOpenAI`, not `ai_service.chat`. Traced the Calendar seam
+(`get_calendar_service()` factory, `calendar_service.py:514-522`, imported
+by name into `chat.py:32`) and confirmed all three existing test files
+already fake it the same way (monkeypatching
+`app.routers.chat.get_calendar_service`), so T1 needs a richer fake object,
+not a new seam. Read `TestD5ZeroGptCallsPreserved`'s exact mechanism
+(`AIService.chat` monkeypatched to unconditionally raise) and its
+limitation — it can prove zero calls but not "exactly one call with this
+content returning this canned reply." Read `tests/conftest.py` in full
+(`sample_client`/`sample_starter_client` are both single-tenant, config
+hardcoded inline, neither reads `clients/*/config.json`) and listed the 8
+real folders under `clients/`. Read `pytest.ini` (existing markers: slow,
+api, unit, isolation — no postgres-related marker yet) and
+`app/services/appointment_service.py:56` (`.with_for_update()` call site,
+confirming D2's SQLite-blindness claim against real code, not just the
+decision text).
+
+Proposed three harness shapes — a turn-by-turn `Conversation`/`Turn` pair,
+a declarative `run_conversation()` returning a single result object, and a
+hybrid (`Conversation` exposing both `.send()` and a `.run([...])` sugar
+built on it) — each with the same two example tests (a clean five-field
+booking; a mid-booking price question with exactly one GPT call) written
+in full as real Python. Recommended the hybrid: Example A reads as cleanly
+as the declarative shape via `.run()`, Example B gets the declarative
+shape's turn-by-turn inspection without a second, parallel implementation
+to maintain. Answered Step 3 in full: proposed `FLOWZY_TEST_DB_BACKEND`
+(`sqlite` default / `postgres` opt-in) as the selection env var, with a
+loud `RuntimeError` at fixture setup (not a fallback) when Postgres is
+selected and unreachable, and a `pytest_collection_modifyitems` hook
+scoped to a new `tests/harness/conftest.py` (not the existing
+`tests/conftest.py`) that skips `@pytest.mark.postgres_only` items only
+when the backend is sqlite; reported monkeypatch-vs-DI per boundary
+(OpenAI: monkeypatch the singleton's `.client`; Calendar: monkeypatch the
+`get_calendar_service` factory reference, same as today; SMTP: reuse D28
+unchanged; DB: parameterize the harness's own engine fixture, not an
+`app/` change) — no boundary required an `app/` change, so the task's own
+"stop and ask" clause was not triggered; proposed the OpenAI fake raise a
+new `OpenAIScriptExhausted(RuntimeError)` with a message naming the
+script length and the over-limit request number, rather than returning a
+default reply, for the same reason D2 rejects SQLite's silent
+`.with_for_update()` no-op — a default would let the test pass while
+proving nothing; and reported that the only new autouse-scoped mechanism
+proposed (the Postgres-skip hook) is scoped to a harness-only conftest, so
+it and everything else proposed leaves the 515 existing tests untouched.
+
+Did not: create `tests/harness/`, write any fake, or modify
+`tests/conftest.py` — the task's own "if you find yourself implementing,
+you have misread the task" line was treated as binding. Did not run
+`pytest` — nothing changed that could affect the baseline. Did not verify
+which exception types `app/routers/chat.py` actually catches around its
+calendar calls (needed to make the calendar fake's timeout/auth-failure/500
+modes raise realistic types) — flagged as a T1b verification item rather
+than guessed at. Did not pick a shape — that decision is Dobre's, recorded
+as a D-entry in T1b, not here.
+
+Broke and fixed: nothing broken, nothing fixed — proposal-only task by
+design. `git diff --stat` (this session's own changes) shows only
+`docs/BACKEND-STATE.md` and `docs/BACKEND-ROADMAP.md`.
+
+Open questions: which of the three shapes Dobre picks (hybrid
+recommended); whether `FLOWZY_TEST_DB_BACKEND` is an acceptable env var
+name or Dobre prefers reusing/renaming something already in `.env`/
+`app/config.py`; whether the two-tenant fixture should call the real
+`client_service.py` folder-sync path against a temp copy of two `clients/`
+folders, or construct `Client` rows directly from their `config.json`/
+`knowledge.txt` — both are new machinery either way, and T1a did not find
+an existing helper to point at; which two of the 8 folders make a good
+default pair for two-tenant tests (a Professional/RO one plus a Starter or
+EN one, to exercise both plan and language, is a reasonable default but
+undecided).
+
+### Session 24 — 2026-08-20 — T1/T1b (build the harness, per T1a's approved hybrid shape)
+
+Did: took Dobre's approval ("Shape 3 approved — the hybrid") plus two
+required additions (`Conversation.turns` mandatory not optional; a written
+`.run()`-for-setup/`.send()`-for-the-turn-under-test convention) as settled
+— did not re-propose the shape. Resolved the task's "resolve first"
+instruction before writing `CalendarFake`: read all four calendar call
+sites and reported them in full (see D29) — `chat.py:167-169` and
+`chat.py:255-257` (`get_next_available_days`, both under
+`asyncio.wait_for(timeout=8.0)`) are each caught by a bare
+`except Exception` that falls back to `available_days = []`;
+`appointment_service.py:73-76` (`is_slot_available`) is not independently
+wrapped — any exception there is caught by `create_appointment()`'s single
+outer `try` (opens line 33) and aborts the whole booking with a generic
+error, no appointment row created; `appointment_service.py:106-117`
+(`create_event`) has its own `try/except Exception`, logs an error, and
+still creates the appointment without a `calendar_event_id`. Every site
+catches bare `Exception` — no site names `HttpError`, a timeout type, or an
+auth-specific type — so `CalendarFake`'s timeout/auth-failure/500 modes are
+behaviorally indistinguishable from each other at the application layer,
+only distinguishable by which call site raised; filed as a Finding under
+D29, not fixed (an `app/` change, T6's territory). Reconciled the baseline
+first, per the task's explicit instruction: ran `pytest -q` once before
+touching any code, got `2 failed, 515 passed, 3 skipped, 0 xfailed` —
+confirmed `515` (the Task status table's own Session 20/21 number) was
+correct and T1a's Current-position paragraph, not the table, was the stale
+one (carried forward Session 16/T0.6f's pre-T0.8-migration-tests `513`).
+
+Built `tests/harness/`: `fakes.py` (`OpenAIFake` — wraps a `chat.completions.create`
+matching `self.client.chat.completions.create` exactly as `ai_service.py:1473-1487`
+reads it; `.script([...])`; `OpenAIScriptExhausted(RuntimeError)` naming both
+the script length and the over-limit request number when exhausted, rather
+than a default reply — same false-positive class D2 already rejected for
+SQLite's `.with_for_update()` no-op — and `CalendarFake` — 5 mode-setters,
+each call raising one of `CalendarTimeout`/`CalendarAuthError`/
+`CalendarServerError` chosen for realism even though every current call
+site catches them identically); `conversation.py` (`Conversation`/`Turn`,
+`.send()` for one inspectable turn, `.run([...])` as sugar built on
+`.send()`, `Conversation.turns` always populated, `__repr__`/`__str__`
+rendering the full exchange as alternating `user:`/`bot:` lines);
+`conftest.py` (own `db_engine`/`db_session`/`client` fixtures parameterized
+on `FLOWZY_TEST_DB_BACKEND`, replicating D27's `AsyncSessionLocal`
+monkeypatch pattern against the harness's own engine rather than modifying
+`tests/conftest.py`; `openai_fake`; `calendar_fake`; `two_tenant_clients`
+loading `demo_professional`/`demo_starter` via `Client.from_config_dict`
+against real `clients/*/config.json`+`knowledge.txt`, verified standalone
+before wiring into a fixture — professional plan resolved to
+`['chatbot','calendar','email']`, starter to `['chatbot']`, knowledge base
+text loaded at the expected lengths; `pytest_collection_modifyitems` skip
+hook for `@pytest.mark.postgres_only`, scoped to this conftest only);
+`README.md` (the `.run()`/`.send()` convention, backend selection,
+fixture reference); `test_proof_happy_path.py` (the one required proof
+test).
+
+Building the proof test caught a real gap in T1a's own report: a
+successful booking (`appointment_created: True`) left
+`calendar_fake.events_created_count == 0`. Traced it to
+`app/services/appointment_service.py:13` importing `get_calendar_service`
+**independently** of `app/routers/chat.py:32`'s import of the same name —
+the existing T0.7/T0.10/T0.6f tests' `_fake_calendar()` helper only ever
+patches the `chat.py` binding (sufficient for their own assertions, which
+never inspect calendar-write behavior), so every "clean booking" test
+written before this session has always exercised the real, uncredentialed
+`CalendarService` for the actual booking-time write — silently, because
+that service degrades gracefully with no Google token configured
+(`is_slot_available` sees no busy events and returns available;
+`create_event` returns `None`, logged as a warning, appointment still
+created) rather than raising. Fixed by patching both bindings in the
+`calendar_fake` fixture; recorded in full as a D29 Finding, since the
+underlying two-binding structure itself is an `app/` change and out of
+T1's scope.
+
+Verified per the task's explicit list, in order: `pytest -q` (SQLite,
+full suite) → `2 failed, 516 passed, 3 skipped, 0 xfailed` (confirmed
+baseline + the one new test, both known-red failures byte-identical, `git
+diff --stat` confirms `tests/conftest.py` untouched). Started the T0.8
+`flowzy-pg` Postgres 16 container (Docker was up this session, unlike
+T0.8c's) — `FLOWZY_TEST_DB_BACKEND=postgres pytest tests/harness -q` → `1
+passed`. Stopped the container (`docker stop flowzy-pg`, confirmed via
+`docker ps`) and reran the identical command → `1 error`, fixture-setup
+`RuntimeError` naming the connection URL and asking whether the container
+is running — not a silent SQLite fallback, not a test failure buried in a
+stack trace. Restarted the container afterward (left running, matching how
+it was found). Proved zero real network calls with a temporary
+`socket.socket.connect` guard (loopback-exempted — D28's Rejected section
+already found a blanket version of this guard breaks ~162 unrelated tests
+against asyncio's own internal wakeup sockets on Windows) wrapped around
+the proof test's full 7-turn flow in a throwaway file
+(`test_zzz_network_guard_tmp.py`): **0 real connects observed**, printed
+and asserted, then the file was deleted — not part of the permanent
+suite, same as how D28's own SMTP guard was verified and reverted.
+
+Did not: touch `tests/conftest.py` (`git diff --stat` confirms). Did not
+modify or delete any existing test. Did not write the double-booking test
+or any T2/T3 scenario — out of scope per the task. Did not narrow the
+`except Exception` clauses found in `app/` — flagged as a Finding, not
+fixed, per the task's explicit instruction to stop and report rather than
+change `app/` for a boundary that can already be worked around at the test
+layer. Did not add a second permanent test around `two_tenant_clients` —
+verified it standalone (see above) instead, to keep to "exactly one proof
+test."
+
+Broke and fixed: the calendar dual-binding gap above was caught and fixed
+within this session, before any test file was considered done — not a
+regression introduced and left, but also not present in any `app/` file
+(it was the harness's own fixture that was incomplete, not application
+code).
+
+Updated `docs/BACKEND-STATE.md` (this entry, Task status T1/T1a rows,
+Current position, baseline reconciliation and move to 516) and
+`docs/BACKEND-DECISIONS.md` (D29: shape, per-boundary mechanism table, both
+Findings, SQLite-default reasoning, evidence, Revisit-if).
+
+Open questions: whether T2/T3 want the calendar fake extended with more
+modes before scenario-writing starts, or the 5 given are enough to begin;
+whether `two_tenant_clients`' default pair (`demo_professional` +
+`demo_starter`) should become the T2/T3 convention or each scenario picks
+its own pair from the 8; whether the `except Exception`-everywhere finding
+above is worth its own follow-up task before T6, given it affects what any
+calendar-failure scenario can actually assert.
+
+### Session 25 — 2026-08-20 — T2 (happy path, fully asserted — blocked on a defect found in S2)
+
+Did: read `docs/SCENARII-COMPORTAMENT.md` (Dobre's approved behaviour table)
+and all of `tests/harness/` (README, `conftest.py`, `conversation.py`,
+`fakes.py`, `test_proof_happy_path.py`) per the task's own "do not rebuild,
+do not reshape it" instruction — did not touch the `Conversation`/`Turn`
+shape or the `.run()`/`.send()` convention.
+
+Extended the harness in two places, both because S1/S4 needed something
+T1's proof test never exercised:
+- `tests/harness/fakes.py::CalendarFake.create_event()` now renders
+  `summary`/`description` using the documented default event templates
+  (`"{service} - {name}"` / `"Client: {name}\nEmail: {email}\nServiciu:
+  {service}"`, copied from `app/services/calendar_service.py:444-447`'s own
+  hardcoded defaults, cited in a comment so they don't silently drift).
+  `CalendarFake` replaces `CalendarService` entirely, so the real
+  template-rendering code never runs in a harness test — without
+  reproducing it, T2's own acceptance line ("the calendar event title and
+  description match the documented format") would be unprovable through
+  this fake. Backward-compatible: `events_created` dicts just gained two
+  keys (`summary`, `description`) alongside the unchanged `**appointment_data`
+  spread; `test_proof_happy_path.py` only asserts `events_created_count`, so
+  it is unaffected (reran it standalone to confirm — still 1 passed).
+- `tests/harness/conftest.py::demo_professional_en_client` — a new fixture
+  for S4, loading `clients/demo_professional_en/config.json`
+  (`widget_config.language == "en"`, the one English-configured,
+  professional-plan client of the 8 `clients/` folders — checked all 8
+  directly). Reused the existing `_load_client_from_folder()` helper T1
+  built for `two_tenant_clients` unchanged — no new loading mechanism, one
+  more call site, per the task's own "say which mechanism you used"
+  instruction. Not yet exercised by any test (S4 wasn't reached this
+  session — see below).
+
+Implemented S1 in full:
+`tests/harness/test_s1_clean_five_field_booking.py`, 8 turns via `.send()`
+(per README's own guidance — this is exactly the "need to inspect every
+turn" case, not `.run()`). After every turn: exact bot wording (via
+`get_message()` keys formatted with real values — the `times`/
+`schedule_summary`/day-phrase pieces are computed by calling the actual
+private helpers `_format_times()`/`_build_schedule_summary()`/
+`_day_phrase_from_entry()` from `app/services/ai_service.py` directly,
+rather than hand-typing the rendered strings, so the test can't silently
+drift from the real formatting rules), `phase`, `awaiting_field`, and which
+fields are populated. End state: one `appointments` row with `client_id`,
+`customer_name`, `customer_email`, `service`, date, time, `session_id`,
+`calendar_event_id` all asserted; the calendar event's `summary`/
+`description` asserted against the documented default format (see above);
+exactly one email, to the right address; re-sending "da" a second time hits
+`chat.py`'s `phase == "done"` short-circuit (`SESSION_ALREADY_DONE`, no
+`session_svc.save_messages` call at all for that turn) and creates no
+second row — verified by a `SELECT` before and after, not just trusting the
+response. `openai_fake.call_count == 0` asserted at the end, with no script
+provided (so any unexpected GPT call would have raised
+`OpenAIScriptExhausted` loudly rather than silently passing). Every
+assertion in the file passed on the first run — no iteration needed once the
+per-turn trace (below) was worked out by reading `chat.py`.
+
+Investigated S2 before writing its test, per the task's own "IF A SCENARIO
+FAILS AGAINST CURRENT CODE: stop and report it before writing more tests"
+instruction. Wrote a throwaway diagnostic turn (`sample_client`, message
+"vreau Tuns bărbați marți la 10, sunt Ion Popescu, ion@exemplu.ro" — S2's
+own example, adapted to `sample_client`'s one configured service), printed
+`booking_state` and the bot's reply. **The scenario fails.** `service`/
+`email`/`day`/`time` all populated correctly (S2's headline claim — "toate
+câmpurile extrase dintr-un singur tur" — mostly holds), but `name` stayed
+`None`, and the bot's reply was the literal `"Cum te cheamă?"` — not
+`FINAL_CONFIRMATION`, not `ASK_NAME`. Traced the root cause to
+`extract_all_fields()`'s own composite-mode name guard
+(`app/services/ai_service.py:382-386`), then the consequence to `chat.py`'s
+"Universal name re-ask" short-circuit (`chat.py:1242-1257`) — full detail,
+including why this fires on the *literal shape* of S2's example every time
+(not a phrasing accident) and the guard's own git history (predates T0,
+untouched since), filed as two separate Findings in `docs/BACKEND-STATE.md`
+above. Deleted the throwaway diagnostic file — not part of the deliverable.
+
+Did not: write `tests/harness/test_s2_*.py`, `test_s3_*.py`, or
+`test_s4_*.py`. Stopped after S2's own investigation surfaced a real defect,
+per the task's explicit instruction — did not continue to S3/S4 even though
+neither is structurally related to S2's specific defect (S3 never combines
+fields into one message; S4 mirrors S1's field-by-field flow in English),
+because the task's stop condition is not scoped to "only the scenario that
+failed." Did not touch `app/` or fix the defect — a separate task with its
+own approval, per the task's own instruction. Did not modify
+`tests/conftest.py` or any existing test file (`git status` confirms — only
+`tests/harness/` and `docs/` changed, plus pre-existing unrelated
+modifications already in the working tree before this session started:
+`docs/BACKEND-DECISIONS.md`, `docs/BACKEND-ROADMAP.md`,
+`migrations/versions/20260325_0006_...py`,
+`migrations/versions/20260807_0007_...py`, `tests/conftest.py` — none of
+which this session touched further).
+
+Broke and fixed: none.
+
+Verified, in the order the task's own VERIFY section lists: `pytest -q`
+(SQLite, full suite) → `2 failed, 517 passed, 3 skipped, 0 xfailed` (516 + 1
+— S1 is the only new test; both known-red failures byte-identical to
+Session 24's). `FLOWZY_TEST_DB_BACKEND=postgres pytest tests/harness -q`
+(container `flowzy-pg` already running) → `2 passed` (the T1 proof test
+plus S1). Zero real network calls: a temporary, loopback-exempted
+`socket.socket.connect` guard (same method Session 24 used for the proof
+test, same D28-documented reason for exempting loopback — a blanket guard
+breaks ~162 unrelated tests against asyncio's own wakeup sockets) wrapped
+around S1's full run — `[NETWORK GUARD] non-loopback connect attempts: []`,
+1 passed — then the guard file was deleted, not part of the permanent
+suite.
+
+Updated `docs/BACKEND-STATE.md` (this entry; two new Findings; Task status
+T2 row; Current position; baseline moved to 517) and
+`docs/BACKEND-DECISIONS.md` (D30: the `CalendarFake` title/description
+template judgment call).
+
+Open questions: whether S2 should stay blocked pending an `app/` fix, or be
+written now as a documented known-red test (same shape as D17's two) so the
+table's own regression-catching value isn't lost while the fix is pending;
+whether S3 and S4 should be written in a follow-up session even before S2 is
+resolved, since neither shares S2's specific defect; whether the
+`demo_professional_en_client` fixture (built this session, unused so far)
+turns out to need anything more once S4 is actually written.
+
+### Session 26 — 2026-08-20 — T2 (continued — S3 found also blocked, S4 done)
+
+Did: took Dobre's direction as settled — S2's defect gets fixed in its own
+task, not recorded as known-red, S2's test written after that fix lands;
+implement S3 and S4 independently, since neither shares S2's composite-mode
+defect; if either also fails, stop and report the same way as S2, per
+Dobre's explicit instruction to repeat that judgment call.
+
+Implemented S3 (`sample_client`, message `"Tuns bărbați"` alone, no
+booking-intent phrase) exactly per the table: assert the turn transitions
+`idle -> collecting`, `awaiting_field == "name"`, and the bot's reply equals
+`get_message("ASK_NAME", "ro")` formatted with the detected service. Ran
+it. **It failed** — the reply was the literal `"Cum te cheamă?"`, not the
+approved wording, even though `booking_state` itself was already correct
+(`phase="collecting"`, `service="Tuns bărbați"`, `awaiting_field="name"`).
+Traced the exact mechanism (see this session's Finding in the section
+above): `chat.py:238-242` sets `awaiting_field = "name"` in the *same* turn
+that detects the service from a bare-service-name message, and the
+"Universal name re-ask" short-circuit (`chat.py:1242-1257`) — which has no
+`_fresh_booking_start` guard — fires on exactly that condition before the
+correct handler (`chat.py:1442-1452`, which *does* check
+`_fresh_booking_start` and would have rendered `ASK_NAME` correctly) is
+ever reached. Confirmed this is genuinely distinct from S2's own defect by
+checking S1's own turn 2 (identical message, "Tuns bărbați," sent
+*second* rather than first): there, `awaiting_field` is still `"service"`
+at the moment of the 1242 check (set the *previous* turn, not this one), so
+the short-circuit's condition is false and the approved wording renders
+correctly — the bug is specifically about a same-turn `awaiting_field`
+transition into `"name"`, not about the field itself or the message
+content. Per Dobre's explicit repeat instruction, stopped: deleted
+`tests/harness/test_s3_service_first_no_intent_phrase.py` rather than
+commit it as a new known-red test (mirroring how S2 was handled — Dobre's
+own precedent, not a fresh decision this session), and filed the Finding in
+`docs/BACKEND-STATE.md` above instead.
+
+Implemented S4 (`demo_professional_en_client` — the one English-configured,
+professional-plan client of the 8 `clients/` folders,
+`clients/demo_professional_en/config.json`,
+`widget_config.language == "en"` — checked all 8 directly, same census as
+Session 25's fixture-building note). Loaded via the
+`demo_professional_en_client` fixture Session 25 built and left unused;
+this session is its first exercise. Same shape as S1 — 7 turns via
+`.send()`, service `"dental cleaning"` (one of the client's own configured
+`service_durations` keys), exact wording asserted per turn via
+`get_message(..., "en")` formatted with values computed through the real
+private helpers (`_format_times`/`_build_schedule_summary`/
+`_day_phrase_from_entry`), plus the appointment row, calendar event count,
+and email recipient at the end. **"No Romanian word in any reply" was
+implemented as a concrete character-set scan, not a substring guess:** a
+six-character set of Romanian diacritics (`ăâîșțĂÂÎȘȚ`) is checked against
+every bot reply after every turn. This is sound specifically for this
+scenario's eight message keys (`ASK_SERVICE`/`ASK_NAME`/`ASK_EMAIL`/
+`ASK_DAY_WITH_SCHEDULE`/`ASK_TIME_WITH_SLOTS`/`FINAL_CONFIRMATION`/
+`FINAL_CONFIRMATION_EMAIL_LINE`/`AFTER_BOOKING_DEFAULT`, `app/messages.py`)
+because every one of their RO variants contains at least one of those six
+characters ("Vă", "Mulțumesc", "Lucrăm", "vă așteptăm", "sunteți programat"
+all do) and none of their EN variants contain any — so a hit can only mean
+a Romanian branch leaked, never a false positive, and a leak would have to
+avoid all six characters across an otherwise-Romanian sentence to produce a
+false negative, which none of this scenario's RO templates do. Explicitly
+answering the task's own question: **the `demo_professional_en_client`
+fixture does *not*, by itself, prove "no Romanian word in any reply"** — it
+only makes the client English-*configured* (sets
+`widget_config.language == "en"` on the loaded `Client` row, which
+`chat.py:122` reads to pick the RO/EN branch at each message-key lookup).
+Whether every branch actually *honours* that setting is a separate claim,
+which is what the diacritics scan proves, independently, after every turn.
+Ran S4: **passed on the first try**, no iteration needed.
+
+Did not: touch `app/` or fix either defect. Did not modify
+`tests/conftest.py` or any existing test file.
+
+Broke and fixed: none.
+
+Verified, same order as Session 25: `pytest -q` (SQLite, full suite) → `2
+failed, 518 passed, 3 skipped, 0 xfailed` (517 + 1 — S4 is the only new
+test this session keeps; S3's was written, confirmed failing, then
+deleted, so it never entered the baseline; both known-red failures
+byte-identical to Session 25's).
+`FLOWZY_TEST_DB_BACKEND=postgres pytest tests/harness -q` (container
+`flowzy-pg` already running, confirmed via `docker ps`) → `3 passed` (the
+T1 proof test, S1, S4). Zero real network calls: the same temporary,
+loopback-exempted `socket.socket.connect` guard as Session 25, wrapped
+around S4's full run — `[NETWORK GUARD] non-loopback connect attempts: []`,
+1 passed — guard file deleted after, not part of the permanent suite.
+
+Updated `docs/BACKEND-STATE.md` (this entry; one new Finding for S3;
+Current position; Task status T2 row; baseline moved to 518; "Blocked on"
+narrowed to name S3's still-open defect alongside S2's already-decided
+one) and `docs/BACKEND-DECISIONS.md` (D31: the Romanian-word-check
+judgment call — character-set scan over hand-picked substrings).
+
+Open questions: whether S3's defect should be fixed in the same task as
+S2's (both are name-handling bugs in the same booking-turn area, `chat.py`'s
+name short-circuits) or kept separate; whether S3's test should be written
+now as a documented known-red entry once Dobre decides, mirroring however
+S2 ends up handled; whether any other "opening message sets awaiting_field
+straight to name" path exists beyond S3's bare-service-name case (e.g. a
+message combining an explicit intent phrase *and* the service name in one
+go, never tried this session) that would hit the same `chat.py:1242` timing
+bug.

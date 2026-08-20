@@ -72,27 +72,140 @@ async def db_session(db_engine) -> AsyncGenerator[AsyncSession, None]:
         class_=AsyncSession,
         expire_on_commit=False
     )
-    
+
     async with async_session() as session:
         yield session
         await session.rollback()
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _dispose_app_database_engine():
+    """T0.8a (D27) defense-in-depth. `app.database.engine` is a process-
+    lifetime singleton, never disposed under this test client (ASGITransport
+    never triggers FastAPI's lifespan, so close_db() never runs). The
+    `client` fixture's monkeypatch below already stops every known call site
+    from touching it during a normal run; this guarantees it is disposed
+    exactly once, unconditionally, at the end of the session, so a future
+    call site that bypasses that patch can't silently reintroduce the leak
+    Session 18 traced to 12 zombie `pytest` processes."""
+    yield
+    import asyncio
+    import sys
+    from app.database import engine as _app_engine
+
+    asyncio.run(_app_engine.dispose())
+    print(
+        "\n[T0.8a] app.database.engine disposed at session teardown (D27 safety net)",
+        file=sys.stderr,
+    )
+
+
 @pytest_asyncio.fixture(scope="function")
-async def client(db_session) -> AsyncGenerator[AsyncClient, None]:
+async def client(db_session, db_engine, monkeypatch) -> AsyncGenerator[AsyncClient, None]:
     """Create test HTTP client"""
-    
+
     # Override database dependency
     async def override_get_db():
         yield db_session
-    
+
     app.dependency_overrides[get_db] = override_get_db
-    
+
+    # T0.8a (D27): a few routes (main.py's /demo/{client_id} and /gdpr/*
+    # endpoints, plus calendar_service._save_token_to_db) bypass
+    # Depends(get_db) entirely and open sessions directly via
+    # app.database.AsyncSessionLocal -- each one does `from app.database
+    # import AsyncSessionLocal` inside its own function body, so patching
+    # the module attribute here is picked up by every one of them. Route
+    # them through this test's own db_engine instead of the undisposed
+    # module-level engine, so they participate in the same create/dispose
+    # cycle as everything else in this file.
+    import app.database as _db_module
+    _test_sessionmaker = async_sessionmaker(
+        db_engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+    )
+    monkeypatch.setattr(_db_module, "AsyncSessionLocal", _test_sessionmaker)
+
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
-    
+
     app.dependency_overrides.clear()
+
+
+# =============================================================================
+# EMAIL / SMTP FIXTURES
+# =============================================================================
+
+@pytest.fixture
+def sent_emails():
+    """T0.8c. Populated by the autouse `_fake_smtp` fixture below: one
+    {"to", "subject", "body"} dict per real `smtplib.SMTP(...).send_message()`
+    call this test made, in call order. `EmailService.send_confirmation()`
+    retries up to 3 times on `smtplib.SMTPException` and swallows every
+    outcome from its caller's side either way (returns True/False, never
+    raises past `appointment_service.create_appointment()`'s own
+    try/except) -- a send that fails looks identical to one that succeeds
+    unless a test can force the failure and check for it. Set
+    `.raise_on_send` to an exception instance (e.g. `smtplib.SMTPException`)
+    to make every subsequent send in this test raise that instead of
+    succeeding, until cleared back to `None`."""
+    class _Recorder(list):
+        raise_on_send = None
+    return _Recorder()
+
+
+@pytest.fixture(autouse=True)
+def _fake_smtp(monkeypatch, sent_emails):
+    """T0.8c. No test may open a real socket via smtplib, ever -- autouse,
+    not opt-in, for the same reason T0.8a's fixes were autouse: an opt-in
+    fake means the next test someone writes silently sends real mail again.
+
+    Fakes `smtplib.SMTP`/`SMTP_SSL` themselves, not `EmailService` -- the
+    real `EmailService._send_email_sync()` still runs unchanged, including
+    its `with smtplib.SMTP(...) as server:` usage, its `starttls()`/`login()`/
+    `send_message()` calls, its exception handling, and `send_confirmation()`'s
+    `@retry` decorator. Only the socket is replaced. See D28 for why this
+    seam was chosen over faking `EmailService` directly."""
+    import smtplib
+
+    class _FakeSMTP:
+        def __init__(self, host=None, port=None, timeout=None, *a, **kw):
+            self._host, self._port = host, port
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def starttls(self, *a, **kw):
+            pass
+
+        def login(self, user, password):
+            pass
+
+        def send_message(self, msg, *a, **kw):
+            if sent_emails.raise_on_send is not None:
+                raise sent_emails.raise_on_send
+
+            part = msg.get_payload()[0] if msg.is_multipart() else msg
+            body = part.get_payload(decode=True)
+            if isinstance(body, bytes):
+                body = body.decode(part.get_content_charset() or "utf-8")
+
+            sent_emails.append({
+                "to": msg["To"],
+                "subject": msg["Subject"],
+                "body": body,
+            })
+
+        def quit(self):
+            pass
+
+    monkeypatch.setattr(smtplib, "SMTP", _FakeSMTP)
+    monkeypatch.setattr(smtplib, "SMTP_SSL", _FakeSMTP)
 
 
 # =============================================================================

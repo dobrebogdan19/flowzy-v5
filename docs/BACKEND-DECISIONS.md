@@ -355,6 +355,20 @@ tenant's usage data, the opposite of this work stream's goal.
 
 ## D17 — The green baseline for this work stream is "2 failed, 361 passed, 3 skipped, 0 xfailed," not zero
 
+**Updated 2026-08-19 (Session 17, T0.8).** Baseline moved again, from "2
+failed, 513 passed, 3 skipped, 0 xfailed" (Session 16) to **"2 failed, 515
+passed, 3 skipped, 0 xfailed"** (Session 17), measured by a `pytest -q` run
+at the end of the session (summary: "2 failed, 515 passed, 3 skipped, 536
+warnings in 46.88s"). Arithmetic: 513 + 2 new tests
+(`tests/test_t08_migrations.py`) = 515. No test was deleted or modified.
+The 2 named failures are unchanged — confirming no regression. Note: the
+first full-suite attempt this session appeared to hang indefinitely with no
+output; this was the already-documented process-exit-after-summary hang
+(Findings, 2026-08-07, reconfirmed Session 5 and Session 14) compounded by
+piping through `tail`, which cannot emit anything until it sees EOF — a
+second run writing straight to a file confirmed the suite itself finishes
+in 46.88s and the summary is correct; not a new defect.
+
 **Updated 2026-08-19 (Session 16, T0.6f).** Baseline moved again, from "2
 failed, 499 passed, 3 skipped, 0 xfailed" (Session 15) to **"2 failed, 513
 passed, 3 skipped, 0 xfailed"** (Session 16), measured by two consecutive
@@ -730,6 +744,203 @@ it can move to the Python-only side of the boundary above.
 **Consequence.** `TestD5ZeroGptCallsPreserved` re-verified passing (see the T0.6f report's VERIFY D5 section) — no turn in its 8-turn clean booking carries a question signal, a repeated greeting, or an invalid name, so none of this task's changes newly short-circuit or newly escalate. `tests/test_t10_classification.py::TestInvalidNameObscenity::test_obscenity_rejected_first_two_times_then_accepted` was renamed and extended to `test_obscenity_rejected_reject_reject_explain_accept` (5 turns instead of 4) to match the new sequence — argued here rather than left stale, since the two-rejection threshold is exactly what this task's Defect 2 changed on purpose. `tests/test_messages.py::TestT06cByteIdenticalRewire::test_final_confirmation_email_line`'s RO assertion was updated to the new wording — Wording 4's own approved text, supplied directly in the task prompt.
 
 **Revisit if.** A future task wants a plain non-date question answered during SC2's confirmation stage too (not just a date-bearing one) — that would need SC2 restructured to fall through to D20's classifier (or its own broader inline branch), a larger change than this task's literal scope. `demo_professional_ro`'s `greeting_template` should be revisited by Dobre directly (config edit, not code) to align its "te" with the formal "vă" wording D19 already established as the default register.
+
+---
+
+## D26 — T0.8: migration 006's revision id shortened to fit `version_num`, not the column widened
+
+**Decided.** `006_add_service_durations_to_clients` (36 chars) renamed to `006_add_service_durations` (25 chars) in `migrations/versions/20260325_0006_006_add_service_durations_to_clients.py`; `007_add_api_key_to_clients`'s `down_revision` updated to match in `migrations/versions/20260807_0007_007_add_api_key_to_clients.py`. Filenames unchanged — only the `revision`/`down_revision` string attributes, which are what Alembic actually resolves the chain by.
+
+**Why.** `alembic_version.version_num` is `VARCHAR(32)`, Alembic's own hardcoded default (`alembic/runtime/migration.py`), not something this repo overrides in `migrations/env.py` or anywhere else. Reproduced directly against a clean Postgres 16 database (`flowzy-pg` container, `flowzy_test` db): `alembic upgrade head` failed with `StringDataRightTruncationError: value too long for type character varying(32)` on the `UPDATE alembic_version SET version_num='006_add_service_durations_to_clients'...` statement that runs after migration 006's own `upgrade()`. SQLite never enforces this bound, which is why the chain has always run locally. Every other revision id in the chain is ≤32 chars (`005_add_slot_duration_to_clients` sits exactly at the 32-char limit and fits); 006 was the sole offender. Renaming is the standard, minimal fix and touches only migration metadata — no model, column type, or application behavior changed, per T0.8's declared scope.
+
+**Rejected.** Widening `version_num` itself (e.g. an `ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(255)` run ahead of or inside migration 006). Rejected because: (a) it means a domain migration ("add service_durations to clients") reaching into Alembic's own internal bookkeeping table, which is surprising to a future reader and not what that migration is nominally about; (b) SQLite's lack of native `ALTER COLUMN` would force `batch_alter_table` handling for a column SQLite doesn't even enforce the width of, adding complexity with no corresponding benefit on that backend; (c) it's a strictly larger blast radius than a rename for a defect that a rename fully closes.
+
+**Consequence for existing databases.** The local dev SQLite database (`data/flowzy.db`, 8 clients, real data) is unaffected — verified its `alembic_version.version_num` was already `'007_add_api_key_to_clients'` (26 chars, unchanged by this rename) before touching anything; it was never sitting *at* the old 36-char string, only briefly passed through it during a prior local run, and SQLite doesn't validate the column width, so no stored row anywhere references the renamed id. No production database exists to migrate (prod has been offline since February, ephemeral Railway filesystem, no data to preserve — confirmed via BACKEND.md §1 framing and the task's own constraints). Any other database whose `alembic_version` currently holds the literal old 36-char string would need `UPDATE alembic_version SET version_num = '006_add_service_durations' WHERE version_num = '006_add_service_durations_to_clients';` run by hand before `alembic upgrade` would resolve again — none is known to exist.
+
+**Do not undo by renaming back.** A future session must not "fix" this by reverting 006's id to the descriptive-but-36-char original — that reintroduces the exact defect this decision closes. If a more descriptive id is wanted, any replacement must stay ≤32 chars; `tests/test_t08_migrations.py::test_every_revision_id_fits_version_num_width` enforces this for the whole chain going forward and will fail loudly if violated.
+
+**Revisit if.** Alembic ever changes its own default `version_num` width (unlikely — it's been VARCHAR(32) for the project's lifetime), or this repo deliberately adopts a `version_table_pk`/custom version table with a wider column, in which case D26's constraint (≤32 chars) and its test should be revisited together.
+
+---
+
+## D27 — T0.8a Phase 2: monkeypatch `app.database.AsyncSessionLocal` in the test client, plus an unconditional session-teardown dispose — not an `app/` change
+
+**Decided.** Two changes, both in `tests/conftest.py` only, no file under `app/` or `main.py` touched:
+
+**(a) Isolation.** The existing `client` fixture (not a new, separate `autouse=True` fixture) now also does, on every test: `monkeypatch.setattr(app.database, "AsyncSessionLocal", <a session factory built on this test's own db_engine>)`. Folded into `client` rather than made `autouse` because every call site this needed to cover — `main.py`'s `demo_page`, `gdpr_data_export`, `gdpr_delete_customer`, and `app/services/calendar_service.py:116`'s `_save_token_to_db` — is only reachable via an HTTP request, and every test that makes one already depends on `client`; an `autouse` fixture would have forced `db_engine`'s create/drop cost onto the ~365 tests that use `db_session`/`db_engine` directly (service-level tests) or neither, for zero benefit. Verified exhaustive by grepping all of `app/` + `main.py` for every `AsyncSessionLocal` and `app.database` import (T0.8a Phase 2 report, Step 1) — exactly 4 real call sites, every one a function-body `from app.database import AsyncSessionLocal` (not module-level), which is what makes patching the module attribute at test time actually reach all of them.
+
+**(b) Safety net.** A new `scope="session", autouse=True` **plain sync** fixture (not `pytest_asyncio.fixture`) whose teardown, after every test in the session has finished, runs `asyncio.run(app.database.engine.dispose())` in a fresh, throwaway event loop and disposes the module-level engine unconditionally — regardless of whether (a) or anything else touched it that run.
+
+**Why patch the test harness, not `app/`.** The actual defect — three routes bypassing `Depends(get_db)` to call `app.database.AsyncSessionLocal` directly — is arguably an application-code smell (an inconsistency with every other endpoint's DI pattern), and a fix inside `main.py` (routing those three through `Depends(get_db)` like everything else) would probably be the more principled long-term shape. But T0.8a Phase 1 and Phase 2 were both explicitly scoped to test infrastructure only ("Anything under `app/` or `main.py`" is OUT OF SCOPE in both task prompts) — this is a test-isolation defect (production code has no test-double DB to leak against; the leak only exists because the test suite's DB lifecycle and the module-level engine's lifecycle disagree about who owns disposal), so the fix belongs in the file that owns that lifecycle, `tests/conftest.py`, not in the routes themselves.
+
+**Why (b) in addition to (a), not (a) alone.** Phase 1's own evidence is the argument: the leak existed for **12 days and 12 accumulated zombie processes** before anyone traced it (2026-08-07 to 2026-08-19), across multiple sessions that each ran the full suite and reported clean-looking summaries — because the symptom (a hang *after* the summary, or an intermittent race in an unrelated test file) never points a finger at its own cause. (a) fixes every call site that exists today. A route added in six months that reaches `app.database.AsyncSessionLocal` or `app.database.engine` directly — the same shortcut the three existing bypassing routes already took — would silently reintroduce exactly this leak, and Phase 1's evidence says that kind of leak does not announce itself; it just accumulates. (b) makes that specific failure mode structurally impossible: no matter how many future call sites bypass (a)'s patch, the module-level engine gets disposed once, unconditionally, at the end of every session. This is deliberately defence in depth, not redundant with (a) — (a) is what makes the *current* run correct; (b) is what stops the *next* undetected regression from costing another twelve days.
+
+**Rejected.**
+- **Widening scope into `app/`** (routing `demo_page`/`gdpr_data_export`/`gdpr_delete_customer` through `Depends(get_db)` instead of `AsyncSessionLocal`, or adding lifespan handling to the test client via `asgi-lifespan`'s `LifespanManager` so `close_db()` runs for real). Both explicitly out of scope per the task prompt; the `LifespanManager` option was also rejected on the merits even if scope allowed it — it would additionally start the real `asyncio.create_task(cleanup_expired_sessions())` background task on every test, which itself would then need explicit cancellation in fixture teardown to avoid a *second* kind of leak, trading one leak for the risk of another.
+- **Any retry-based mitigation** (`pytest-rerunfailures`, a `flaky` decorator, a sleep, an ordering constraint) — never considered as a candidate fix; explicitly forbidden by BACKEND.md §7 and by both task prompts. Flaky is a bug to report and fix at its source, not to paper over.
+- **A session-scoped `pytest_asyncio.fixture` for (b)**, instead of a plain sync fixture calling `asyncio.run()` — rejected after reading pytest-asyncio 1.3.0's loop-scope behaviour (`asyncio_default_fixture_loop_scope=None`, this project's own legacy `event_loop` override at `conftest.py:39-44`): an async session-scoped fixture's teardown timing relative to that shared loop's own teardown isn't guaranteed by this project's current setup, which is exactly the "runs after the event loop is closed, fails silently" failure mode the task itself warned about. A plain sync fixture with its own throwaway `asyncio.run()` loop sidesteps that ambiguity entirely.
+
+**Evidence this actually works, not asserted.** Proved, not assumed, per the T0.8a Phase 2 report: a single full run now prints its summary *and* returns control (`EXIT:` appears, where it never did before) with zero leaked processes afterward; five further consecutive full runs came back 5 of 5 clean at exactly `2 failed, 515 passed, 3 skipped`, `EXIT:` present every time, zero leaked processes verified between every run. (b) specifically was verified to execute (a temporary marker-file write, reverted after confirming) and to fail loudly rather than silently if it ever raises (a temporary deliberate `RuntimeError` in its teardown, reverted after confirming it surfaced as a pytest `ERROR at teardown of ...` with a full traceback and a nonzero exit code, not a silent pass).
+
+**Consequence.** No baseline change — same `2 failed, 515 passed, 3 skipped`, both known-red failures kept their exact documented character (byte-identical failure text, checked across runs). No test was added, deleted, or reassigned. `app/services/calendar_service.py:116`'s `_save_token_to_db` is now covered by (a) but still isn't exercised by any current test — the patch protects a currently-untested path; it doesn't add a test for it.
+
+**Revisit if.** A future route or service function starts doing real, meaningful work through `app.database.AsyncSessionLocal`/`app.database.engine` directly under test in a way that (a)'s redirection to the test engine would change the observed behaviour of (today, every such site is a thin session-open-and-query wrapper, so redirecting it to an equivalent, freshly-created/disposed test database is behaviourally transparent) — at that point the "just patch the attribute" approach stops being transparent and the underlying DI inconsistency in `main.py` should actually be fixed instead, which was rejected here only because it was out of this task's declared scope, not because it's wrong. Also revisit if this project ever wires `asgi-lifespan`'s `LifespanManager` into the test client for an unrelated reason — at that point `close_db()` would start running for real at test-session end, and (b) would become redundant (harmless, but worth removing to avoid two disposal paths for the same engine).
+
+---
+
+## D28 — T0.8c: fake `smtplib.SMTP`/`SMTP_SSL` themselves, not `EmailService`
+
+**Decided.** `tests/conftest.py` gained an `autouse=True` fixture that monkeypatches `smtplib.SMTP` and `smtplib.SMTP_SSL` (both, defensively — only `SMTP` is actually used today, `grep` confirmed) to a fake class implementing the context-manager protocol plus `starttls()`, `login()`, `send_message()`, and `quit()`, none of which touch a real socket. A companion `sent_emails` fixture (a list subclass with a settable `.raise_on_send`) records every `{"to", "subject", "body"}` the fake receives, in order, and lets a test force the next send to raise instead of succeed.
+
+**Why this seam, not `EmailService`.** The task framed this as a direct trade-off and asked for an argued choice: fake `smtplib` itself (proves more — the real `EmailService._send_email_sync()` code keeps running, including its `with smtplib.SMTP(...) as server:` usage, its `SMTPAuthenticationError`/`SMTPException`/generic-`Exception` branches, and `send_confirmation()`'s `@retry(stop_after_attempt(3), wait_exponential(...))` decorator) versus faking `EmailService` (simpler, but leaves all of that code path completely untested by every test that goes through it). Chose `smtplib`. Read `email_service.py` in full first and confirmed the seam is clean: the whole file does `import smtplib` once and calls `smtplib.SMTP(...)` by attribute lookup at call time — never `from smtplib import SMTP` — and grepping all of `app/` confirmed this is the only file using `smtplib` at all, so patching the module attribute reaches the real, and only, call site with nothing missed. T1's own stated design requirement ("the SMTP fake never opens a socket") already names the fake by what it replaces (a socket-opening client, i.e. `smtplib`), not by the service class — this seam is what T1 was already assuming.
+
+**Does `EmailService` swallow exceptions, and is that distinguishable through the fake?** Yes, confirmed by reading the code, not from memory: `_send_email_sync()` returns `False` (no raise) on `SMTPAuthenticationError` or any generic `Exception`; a `smtplib.SMTPException` is re-raised, retried up to 3 times by `send_confirmation()`'s decorator, and if still failing after the third attempt, propagates out of `send_confirmation()` — where `appointment_service.create_appointment()`'s own `except Exception as e: logger.error(...)` (no re-raise) swallows it one level up. Either way, a failed send and a successful one look identical to `create_appointment()`'s caller — no exception ever reaches the HTTP response, only a log line differs. The fake's default behaviour (always succeed, always record) does not by itself make this distinguishable — but `sent_emails.raise_on_send` does: setting it to an exception instance makes the *next* `send_message()` call raise that exception for real, through the real retry/swallow logic, so a future test can set it and then assert on the resulting behaviour (an unset `confirmation_email_sent` timestamp, an unincremented `emails_count`, an absence from `sent_emails`) — proving the failure path is actually exercised, not merely assumed benign. No test in this session used `.raise_on_send` — it exists for T1 to use, as the task asked.
+
+**Rejected.**
+- **Faking `EmailService.send_confirmation()`/`_send_email_sync()` directly** (e.g. monkeypatching the method, or swapping `get_email_service()`'s return value for a stub). Simpler, but every one of the concerns above — the retry decorator, the three-way exception handling, the actual MIME construction — would go completely untested by the suite, forever, with no test ever exercising the real code a production failure would actually run. Rejected on the trade-off the task itself posed.
+- **Widening scope into `app/`** (e.g. adding an `EMAIL_BACKEND=test` config flag, or a dependency-injected email transport). Out of scope per the task; also unnecessary — the `smtplib`-level fake achieves full isolation without touching application code at all.
+- **A blanket `socket.socket.connect`/`socket.create_connection` block**, tried first as the verification method for "zero real sockets" and abandoned after it broke ~162 unrelated tests — Windows' asyncio event loop implementation uses real loopback sockets internally for its own wakeup mechanism, unrelated to SMTP entirely. Replaced with a guard scoped specifically to `smtplib.SMTP.connect`/`SMTP_SSL.connect`, which produced a clean, unambiguous zero-hits result across all 520 tests instead of a false positive.
+
+**Consequence.** No baseline change — `2 failed, 515 passed, 3 skipped`, both known-red failures unchanged. The three tests Session 20 found actually emailing (`test_t07_defects.py::TestD5ZeroGptCallsPreserved::test_full_clean_booking_and_a_mid_scheduling_email_correction_never_call_gpt`, `test_t06d_day_outcomes_and_wording.py::TestAfterBookingPhone::test_default_confirmation_includes_business_phone`, `test_t06d_day_outcomes_and_wording.py::TestAfterBookingPhone::test_clients_own_template_without_phone_placeholder_still_gets_the_phone`) pass identically, now without a socket — proved with a temporary guard on the real `smtplib.SMTP.connect()`, zero hits, reverted after confirming (loaded via `-p` from outside the repo, `tests/conftest.py` untouched by it). No existing test's assertions were changed. Full-suite runtime did **not** meaningfully improve (209.29s/203.49s/188.40s post-fix vs Session 20's 112–192s pre-fix) — SMTP was not the bulk of the slowdown Session 20 observed; that remains an open Finding, not resolved by this decision.
+
+**Revisit if.** A future test needs to assert on SMTP connection *parameters* specifically (host/port/TLS negotiation) rather than just the sent message content — the current fake's `__init__`/`starttls()` accept and discard those args; extending `_FakeSMTP` to record them is a small addition, not a seam change. Also revisit if `email_service.py` ever adds a second transport (e.g. an HTTP-based provider like SendGrid) alongside or instead of `smtplib` — this fake would need a matching counterpart for that transport, since it only intercepts `smtplib`.
+
+---
+
+## D29 — T1: harness shape (hybrid Conversation), per-boundary fake mechanism, and SQLite-default/Postgres-opt-in
+
+**Decided.** Built `tests/harness/` per T1a's approved proposal (Dobre: "Shape 3 approved — the hybrid") plus two required additions: `Conversation.turns` is a mandatory, always-populated list (not optional), and a `.run()`-for-setup / `.send()`-for-the-turn-under-test convention is written down in `tests/harness/README.md`.
+
+**Shape: hybrid `Conversation`/`Turn`.** One class (`tests/harness/conversation.py`) exposes both `.send(message) -> Turn` (one turn, immediate inspection) and `.run([messages]) -> list[Turn]` (sugar built on `.send()`, for turns that don't need individual inspection). Every turn — sent via either method — is appended to `Conversation.turns` in order, and `Conversation.__repr__`/`__str__` render the whole exchange as alternating `user:`/`bot:` lines, so a failing assertion at turn 6 (via `assert ..., convo` or `print(convo)`) shows turns 1–5 without re-running. **Why this shape over the other two T1a proposed:** the declarative-only shape (a single `run_conversation()` returning one result object) makes mid-conversation inspection index-based (`result.replies[-1]`, `result.states[-1]`) — exactly the pattern a later edit (add/remove a turn) silently breaks; the pure turn-by-turn shape has no terse form for the many-turns-none-inspected happy path. The hybrid gets both without a second parallel implementation to keep in sync — Example B (a price question mid-booking) needs `.send()`-level inspection under any shape, so the declarative shape's terseness on Example A doesn't actually buy anything Example B can use.
+
+**Per-boundary mechanism (T1's own gate question):**
+| Boundary | Mechanism | Why |
+|---|---|---|
+| OpenAI | monkeypatch `AIService.client` (the singleton's instance attribute) | `AsyncOpenAI` is constructed once, in `AIService.__init__` (`ai_service.py:1449`), on a process-wide singleton (`get_ai_service()`); `self.client` is a plain instance attribute, so `monkeypatch.setattr(ai, "client", fake)` replaces the actual `AsyncOpenAI` client per T1's explicit requirement, restored automatically at test teardown |
+| Google Calendar | monkeypatch the `get_calendar_service` factory reference, **in two places** | see Finding below — `app/routers/chat.py` and `app/services/appointment_service.py` each import `get_calendar_service` independently; both bindings must be patched or calendar-write behavior silently falls through to the real, uncredentialed `CalendarService` |
+| SMTP | unchanged, reused from D28 | already proven socket-free; not redefined in `tests/harness/conftest.py` |
+| DB backend | dependency injection at the harness-fixture level (`tests/harness/conftest.py`'s own `db_engine`/`db_session`/`client`, parameterized on `FLOWZY_TEST_DB_BACKEND`) | mirrors the existing `app.dependency_overrides[get_db]` pattern exactly; no `app/` change |
+
+No boundary required an `app/` change — T1's "stop and ask" clause was not triggered.
+
+**Finding (not fixed, per T1's own scope): `get_calendar_service` has two independent import bindings, and the existing T0.7/T0.10/T0.6f tests only ever patch one of them.** `app/routers/chat.py:32` imports it for slot-lookup calls during the conversation; `app/services/appointment_service.py:13` imports it *separately* for the actual booking-time `is_slot_available()`/`create_event()` calls. All three existing test files' `_fake_calendar()` helper patches only `app.routers.chat.get_calendar_service` — sufficient for their own assertions (they never inspect calendar-write behavior) but silently means every "clean booking" test that predates T1 exercises the *real*, uncredentialed `CalendarService` for the actual booking-time calendar write, not a fake. This went unnoticed because the real `CalendarService`, with no Google token configured in the test environment, degrades gracefully rather than erroring: `_authenticate()` (`calendar_service.py:191-193`) finds no valid credentials, leaves `self.service = None`, and every method downstream treats an unauthenticated state as "no busy events" (`is_slot_available` → always available) or "sync skipped" (`create_event` → returns `None`, logged as a warning, appointment still created) rather than raising. First caught building this session's proof test: `calendar_fake.events_created_count` stayed `0` after a successful, `appointment_created: True` booking, because the write went through the real service, not the fake. Fixed here by patching both bindings in the `calendar_fake` fixture. Not fixed: the underlying two-binding structure itself (an `app/` refactor, out of T1's scope) — a future call site importing `get_calendar_service` a third way would reintroduce the same gap.
+
+**Finding (per the task's "resolve first" instruction): every calendar call site catches bare `except Exception`, so the fake's timeout/auth-failure/generic-500 modes are behaviorally indistinguishable at the application layer, only distinguishable by which site raised.** Read every call site:
+- `chat.py:167-169` and `chat.py:255-257` (`get_next_available_days`, wrapped in `asyncio.wait_for(..., timeout=8.0)`) — both caught by a bare `except Exception as e:` (`chat.py:189`, `chat.py:261`) that logs a warning and falls back to `available_days = []`. Timeout, auth failure, and a generic 500 all produce the identical customer-visible outcome: no slots shown.
+- `appointment_service.py:73-76` (`is_slot_available`) — **not** wrapped in its own `try`; it sits inside `create_appointment()`'s single outer `try` (opens at line 33), whose `except Exception as e:` (line 134) returns `APPOINTMENT_CREATION_ERROR_GENERIC` and creates no appointment row at all. Any exception here aborts the whole booking — a materially different outcome from the two sites above.
+- `appointment_service.py:106-117` (`create_event`) — its own `try/except Exception as e:`, logs an error, but the appointment is still created without a `calendar_event_id` (comment: "Calendar event failed (appointment still created)").
+
+None of the four sites names `HttpError`, a timeout-specific type, or a Google-auth-specific exception — `CalendarFake`'s `set_timeout()`/`set_auth_failure()`/`set_server_error()` therefore produce the *same* app behavior as each other at a given call site, differing only by which of the three outcomes above that site produces. The fake still raises distinct types (`CalendarTimeout`, `CalendarAuthError`, `CalendarServerError`, `fakes.py`) for realism and so a future `app/` change that does start distinguishing them has something correct to test against — but no test written today can assert a *behavioral* difference between the three failure modes at the same call site, only between call sites. Not fixed — narrowing these `except Exception` clauses is an `app/` change, T6's territory, not T1's.
+
+**SQLite default, Postgres opt-in (`FLOWZY_TEST_DB_BACKEND=sqlite|postgres`).** Docker was unavailable during T0.8c ("Docker's daemon was found unresponsive at check time," Session 21) — a harness that refuses to start at all without Docker running is a harness people route around (skip it, or worse, stop trusting its Postgres-only tests exist at all). SQLite as the default keeps `pytest`/`pytest tests/harness` runnable with zero external dependencies; Postgres is one env var away when actually needed (row-locking / double-booking proof, T3). The failure mode when Postgres is selected and unreachable is a hard `RuntimeError` at fixture setup, not a fallback — verified directly this session: container up → harness passes on Postgres; container stopped → immediate `RuntimeError: FLOWZY_TEST_DB_BACKEND=postgres but could not connect to postgresql+asyncpg://flowzy:flowzy@localhost:5433/flowzy_test: ConnectionRefusedError(...)`, not a silent SQLite run.
+
+**Evidence, not assumed.** `pytest -q` (SQLite): `2 failed, 516 passed, 3 skipped` — exactly the confirmed `515` baseline (reconciled this session; see BACKEND-STATE.md) plus this session's one new harness test, same two known-red failures, byte-identical. `FLOWZY_TEST_DB_BACKEND=postgres pytest tests/harness -q` against the running T0.8 container (port 5433): `1 passed`. Same command with the container stopped: `1 error` at fixture setup, the `RuntimeError` above, not a pass. Zero real (non-loopback) network calls proved with a temporary `socket.socket.connect` guard (D28's own precedent — that decision's Rejected section notes a *blanket* version of this guard broke ~162 unrelated tests against asyncio's own loopback wakeup sockets; this guard explicitly exempts loopback for the same reason) around the proof test's full 7-turn flow: **0 real connects observed**, printed and asserted, then the temporary guard file was deleted (not part of the permanent suite, matching how D28's own SMTP guard was verified and reverted).
+
+**Consequence.** `tests/conftest.py` untouched — `git diff` confirms only `tests/harness/` (new) and `docs/` changed. No existing test modified, deleted, or reassigned.
+
+**Revisit if.** A T2/T3 scenario needs the calendar fake to raise a type `app/` code *does* eventually catch specifically (once T6 narrows the `except Exception` clauses above) — `CalendarFake`'s exception types were chosen to already be ready for that, so no fake change should be needed, only the app-side narrowing. Also revisit the SQLite-default choice if Docker becomes a hard requirement of this project's dev environment for other reasons — at that point defaulting the harness to Postgres too would remove the dual-backend indirection, but that's not true today.
+
+---
+
+## D30 — `CalendarFake` reproduces the documented default event title/description templates
+
+**Decided.** `tests/harness/fakes.py::CalendarFake.create_event()` now
+computes `summary`/`description` for every recorded event, using the exact
+default templates `app/services/calendar_service.py:444-447` falls back to
+when a client sets no `calendar_config.event_title_template`/
+`event_description_template` override: `"{service} - {name}"` and
+`"Client: {name}\nEmail: {email}\nServiciu: {service}"`. Only `name`,
+`email`, and `service` are substituted — the only three placeholders either
+default template actually references; `{phone}`/`{business_name}`/
+`{duration}` (which the real service also fills, for a client-overridden
+template) are not, since `CalendarFake` has no `client` reference and no
+default template uses them.
+
+**Why.** T2's own acceptance line requires "the calendar event title and
+description match the documented format." `CalendarFake` replaces
+`CalendarService` entirely (the seam T1/D29 chose), so the real service's
+own `_fill()`/template logic never runs in any harness test — before this
+change, `calendar_fake.events_created[0]` had no `summary`/`description`
+keys at all, only the raw `appointment_data` passed in. Without reproducing
+the default templates somewhere, T2's acceptance line was unprovable through
+this harness, and S1 needed it this session.
+
+**Rejected.** Giving `CalendarFake` a `client` reference and reading
+`client.calendar_config` the way the real service does — would let the fake
+also honor a client's *override* templates, but no client used by T2's four
+scenarios (`sample_client`, `demo_professional_en`) sets one, so this was
+unneeded generality for what this session actually needed; can be added
+later if a scenario needs it. Computing the expected `summary`/`description`
+only inside the test file (string-formatting the same two literals locally,
+never touching `fakes.py`) — rejected because every other T2/T3 test that
+creates an appointment would have to repeat the same two hardcoded literals
+instead of asserting against one shared, documented default in the fake
+itself.
+
+**Revisit if.** A future T2/T3 scenario needs to assert against a
+client-configured override template (`event_title_template`/
+`event_description_template` set in a `clients/*/config.json`) rather than
+the default — at that point `CalendarFake` needs either a `client` parameter
+or explicit setters for the two template strings, mirroring
+`set_slots_available()`'s existing chainable-setter shape.
+
+---
+
+## D31 — S4's "no Romanian word in any reply" check is a Romanian-diacritic character-set scan
+
+**Decided.** `tests/harness/test_s4_clean_booking_english_client.py`
+asserts "no Romanian word appears in any reply" by checking every bot
+reply, after every turn, against a fixed six-character set of Romanian
+diacritics: `ăâîșțĂÂÎȘȚ` (as both cases — case of the leaked text isn't
+predictable). A hit fails the test with the offending character(s) and the
+full reply text.
+
+**Why.** The table's own requirement names no mechanism, so this needed a
+judgment call. A substring blocklist (checking for specific Romanian words
+like `"vă"`/`"programare"`) would need maintaining as the wording table
+grows and would only catch words someone thought to list. The diacritic set
+is smaller, doesn't need maintaining, and is sound for exactly what S4
+exercises: every RO variant of the eight message keys S4's flow can render
+(`ASK_SERVICE`, `ASK_NAME`, `ASK_EMAIL`, `ASK_DAY_WITH_SCHEDULE`,
+`ASK_TIME_WITH_SLOTS`, `FINAL_CONFIRMATION`, `FINAL_CONFIRMATION_EMAIL_LINE`,
+`AFTER_BOOKING_DEFAULT` — `app/messages.py`) contains at least one of those
+six characters ("Vă", "Mulțumesc", "Lucrăm", "vă așteptăm", "sunteți
+programat" all do), and none of their EN variants contain any. So a hit can
+only mean a Romanian branch leaked — never a false positive — and a leak
+would have to avoid all six characters across an otherwise-Romanian
+sentence to produce a false negative, which none of this scenario's RO
+templates do.
+
+Also answers a question the task asked directly: the
+`demo_professional_en_client` fixture (Session 25) does **not**, by itself,
+prove this property. It only sets `widget_config.language == "en"` on the
+loaded `Client` row — the field `chat.py:122` reads to pick the RO/EN
+branch at each `get_message()` call. Whether every branch actually honours
+that setting is a separate, run-time claim, which is what this scan proves,
+independently, after every turn — not something any fixture could prove by
+construction.
+
+**Rejected.** A substring blocklist of specific Romanian words — would need
+updating every time the wording table grows, and only catches words someone
+thought to enumerate, unlike a closed character set. Checking only the
+final reply (turn 7) — would miss a leak in an intermediate field-ask
+(e.g. `ASK_DAY_WITH_SCHEDULE` rendering in Romanian while the rest of the
+flow stays in English), which is exactly the kind of partial-language-leak
+bug this check exists to catch.
+
+**Revisit if.** A future T2/T3 English-client scenario renders a message
+key whose RO variant happens to contain none of these six characters.
+Checked directly against all of `app/messages.py`, not assumed: **five keys
+already have none** — `INVALID_EMAIL` ("Email invalid. Ce email ai?"),
+`DAY_WEEKDAY_MISMATCH`, `EMAIL_CHANGED_MID_FLOW` ("Am notat noul email:
+{email}."), `SERVICES_LIST`, and `DAY_CHANGED_ACK` ("Am schimbat ziua.") —
+none of which S4's own flow renders (verified: none of S4's eight keys are
+in that list), so this decision's core claim (sound for *this* scenario)
+still holds, but the character-set scan is not safe to reuse unmodified for
+a future English-client scenario that reaches any of those five. At that
+point the scan needs a second signal (e.g. a small set of diacritic-free RO
+words specific to that key) alongside the character set, not a wholesale
+replacement.
 
 ---
 

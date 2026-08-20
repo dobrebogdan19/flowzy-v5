@@ -1,0 +1,213 @@
+"""
+FlowzyAI v5.0 - T1 test harness fakes (BACKEND-ROADMAP.md T1, D29)
+
+OpenAIFake replaces `AIService.client` (the `AsyncOpenAI` instance) directly
+- not `AIService.chat`. See D29: this is what makes "GPT was never called
+during this booking" assertable at the actual network boundary instead of
+one layer above it.
+
+CalendarFake replaces the object `get_calendar_service()` returns, the same
+seam T0.7/T0.10/T0.6f's own tests already patch
+(`app.routers.chat.get_calendar_service`). Its failure modes deliberately
+raise distinct exception types (CalendarTimeout / CalendarAuthError /
+CalendarServerError) even though every call site in `app/` currently catches
+them identically via bare `except Exception` (see D29 and the T1b report's
+Finding) - future call sites may distinguish them, and a fake that already
+raises realistic types costs nothing today.
+"""
+from types import SimpleNamespace
+
+
+class OpenAIScriptExhausted(RuntimeError):
+    """Raised when the code under test requests more completions than the
+    test scripted. A default reply here would let a test pass while proving
+    nothing about call count or content - the same false-positive class D2
+    already rejected for SQLite's silent `.with_for_update()` no-op."""
+
+
+class CalendarTimeout(TimeoutError):
+    pass
+
+
+class CalendarAuthError(RuntimeError):
+    pass
+
+
+class CalendarServerError(RuntimeError):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+class _FakeCompletions:
+    def __init__(self, fake: "OpenAIFake"):
+        self._fake = fake
+
+    async def create(self, *, model=None, messages=None, max_tokens=None,
+                      temperature=None, **kwargs):
+        fake = self._fake
+        if len(fake.calls) >= len(fake._script):
+            raise OpenAIScriptExhausted(
+                f"OpenAIFake script exhausted: {len(fake._script)} canned "
+                f"completion(s) provided, request #{len(fake.calls) + 1} "
+                f"received. Add another script entry, or fix the code path "
+                f"calling GPT an extra time."
+            )
+        fake.calls.append(messages)
+        reply = fake._script[len(fake.calls) - 1]
+        return SimpleNamespace(
+            choices=[SimpleNamespace(
+                message=SimpleNamespace(content=reply, role="assistant"),
+                finish_reason="stop",
+            )],
+            model=model or "fake-model",
+            usage=SimpleNamespace(
+                prompt_tokens=10, completion_tokens=10, total_tokens=20,
+            ),
+        )
+
+
+class OpenAIFake:
+    """Drop-in replacement for `AIService.client` (an `AsyncOpenAI`
+    instance). Install via the `openai_fake` fixture, which monkeypatches
+    the already-constructed singleton's `.client` attribute - see
+    tests/harness/conftest.py."""
+
+    def __init__(self):
+        self.calls: list[list[dict]] = []
+        self._script: list[str] = []
+        self.chat = SimpleNamespace(completions=_FakeCompletions(self))
+
+    def script(self, replies: list[str]) -> "OpenAIFake":
+        self._script = list(replies)
+        return self
+
+    @property
+    def call_count(self) -> int:
+        return len(self.calls)
+
+    def __repr__(self):
+        return f"<OpenAIFake calls={self.call_count} script_len={len(self._script)}>"
+
+
+# T2 (S1/S4): the documented default event title/description format, copied
+# from app/services/calendar_service.py:444-447 (`title_tpl`/`desc_tpl`
+# defaults inside the real `CalendarService.create_event()`). CalendarFake
+# replaces CalendarService entirely, so that real method - and its template
+# rendering - never runs in a harness test; without reproducing it here,
+# "the calendar event title and description match the documented format"
+# (T2's own acceptance line) would be unprovable through this fake. Neither
+# `sample_client` (tests/conftest.py) nor `demo_professional_en`
+# (clients/demo_professional_en/config.json) sets `calendar_config.event_title_template`/
+# `event_description_template`, so only the default pair is reproduced -
+# a client-configured override is out of scope for T2's four clean-path
+# scenarios.
+DEFAULT_EVENT_TITLE_TEMPLATE = "{service} - {name}"
+DEFAULT_EVENT_DESCRIPTION_TEMPLATE = "Client: {name}\nEmail: {email}\nServiciu: {service}"
+
+
+class CalendarFake:
+    """Drop-in replacement for whatever `get_calendar_service(client)`
+    returns. Install via the `calendar_fake` fixture, which monkeypatches
+    `app.routers.chat.get_calendar_service` - the same seam the existing
+    T0.7/T0.10/T0.6f tests' own `_StubCalendarService` uses."""
+
+    def __init__(self):
+        self._mode = "available"
+        self._days: list[dict] = []
+        self._server_status = 500
+        self.events_created: list[dict] = []
+        self.events_deleted: list[str] = []
+        self._next_event_id = 1
+        self.event_title_template = DEFAULT_EVENT_TITLE_TEMPLATE
+        self.event_description_template = DEFAULT_EVENT_DESCRIPTION_TEMPLATE
+
+    # --- mode setters, chainable ---
+
+    def set_slots_available(self, days: list[dict]) -> "CalendarFake":
+        self._mode = "available"
+        self._days = days
+        return self
+
+    def set_no_slots(self) -> "CalendarFake":
+        self._mode = "available"
+        self._days = []
+        return self
+
+    def set_timeout(self) -> "CalendarFake":
+        self._mode = "timeout"
+        return self
+
+    def set_auth_failure(self) -> "CalendarFake":
+        self._mode = "auth_failure"
+        return self
+
+    def set_server_error(self, status: int = 500) -> "CalendarFake":
+        self._mode = "server_error"
+        self._server_status = status
+        return self
+
+    def _maybe_raise(self):
+        if self._mode == "timeout":
+            raise CalendarTimeout("CalendarFake: simulated Google Calendar timeout")
+        if self._mode == "auth_failure":
+            raise CalendarAuthError("CalendarFake: simulated Google Calendar auth failure (401)")
+        if self._mode == "server_error":
+            raise CalendarServerError(
+                self._server_status,
+                f"CalendarFake: simulated Google Calendar {self._server_status}",
+            )
+
+    # --- CalendarService-shaped surface actually called by app/ code ---
+
+    async def get_next_available_days(self, num_days: int = 14,
+                                        service_duration_minutes: int | None = None) -> list[dict]:
+        self._maybe_raise()
+        return self._days
+
+    async def is_slot_available(self, date_str: str, time_str: str,
+                                 calendar_id: str = "primary",
+                                 service_duration_minutes: int | None = None) -> bool:
+        self._maybe_raise()
+        for day in self._days:
+            if day.get("date") == date_str:
+                return time_str in day.get("slots", [])
+        return False
+
+    async def create_event(self, appointment_data: dict, calendar_id: str = "primary") -> str:
+        self._maybe_raise()
+        event_id = f"fake-event-{self._next_event_id}"
+        self._next_event_id += 1
+        _ph = {
+            "name": appointment_data.get("customer_name", ""),
+            "email": appointment_data.get("customer_email", "") or "",
+            "service": appointment_data.get("service", ""),
+        }
+
+        def _fill(template: str) -> str:
+            for key, val in _ph.items():
+                template = template.replace("{" + key + "}", val)
+            return template
+
+        summary = _fill(self.event_title_template)
+        description = _fill(self.event_description_template)
+        self.events_created.append({
+            "event_id": event_id, "summary": summary, "description": description,
+            **appointment_data,
+        })
+        return event_id
+
+    async def delete_event(self, event_id: str, calendar_id: str = "primary") -> bool:
+        self._maybe_raise()
+        self.events_deleted.append(event_id)
+        return True
+
+    @property
+    def events_created_count(self) -> int:
+        return len(self.events_created)
+
+    def __repr__(self):
+        return (
+            f"<CalendarFake mode={self._mode!r} days={len(self._days)} "
+            f"events_created={self.events_created_count}>"
+        )

@@ -236,6 +236,39 @@ filesystem — this task does not change that and does not touch production.
 
 ---
 
+## T0.8a — Fix the test-suite process-exit hang and SQLite flakiness
+
+**Status: done (Session 18 diagnosis, Session 20 implementation).** Not
+originally a roadmap task — added retroactively here per T0.8c's own
+instruction, so this map stops omitting work that actually happened.
+
+**Why.** Two Findings open since 2026-08-07 (`pytest -q` never exits after
+printing its summary; intermittent `sqlite3.OperationalError: no such
+table` on full-suite runs) turned out to share one root cause: a
+process-lifetime `app/database.py` engine, reached directly by three routes
+that bypass the test suite's `get_db` override, never disposed because the
+test client's `ASGITransport` never triggers FastAPI's lifespan. Left
+un-investigated, T1's Postgres harness would have been built on a
+foundation that both hangs and races, with every future failure carrying
+two possible explanations.
+
+**In scope.** Diagnosis (Session 18, read-only) then a test-infrastructure-
+only fix (Session 20): `tests/conftest.py`'s `client` fixture now
+monkeypatches `app.database.AsyncSessionLocal` to the test's own engine,
+plus a session-teardown fixture that unconditionally disposes the
+module-level engine as defence in depth. See D27 for the full argument.
+
+**Out of scope.** Anything under `app/` or `main.py` — the underlying DI
+inconsistency in those three routes is a real code smell, noted in D27, but
+deliberately not touched here.
+
+**Acceptance — met.** Proved, not assumed: `EXIT:` now appears after every
+full run; 5 of 5 consecutive full runs came back clean at exactly `2
+failed, 515 passed, 3 skipped`; zero leaked `pytest` processes verified
+between runs.
+
+---
+
 ## T0.8b — Confirmation email is Romanian-only
 
 **Why.** `email_service.py:71-83` (default body) and `:125-128` (default
@@ -256,6 +289,38 @@ relies on the Romanian-regardless-of-language behavior.
 
 **Out of scope.** Implementing the English branch itself, until the cost
 report is reviewed.
+
+---
+
+## T0.8c — Mock SMTP in the test suite
+
+**Status: done (Session 21).**
+
+**Why.** T0.8a Phase 2 (Session 20) found three tests send real email
+through real, locally-live Gmail credentials on every full-suite run —
+a determinism problem (a suite that makes network calls fails for reasons
+unrelated to the code), not a credential leak (nothing was ever committed —
+verified). T1's own design requirements already state the SMTP fake never
+opens a socket; this task is the down payment on that requirement.
+
+**In scope.** `tests/conftest.py` only — an `autouse=True` fake on
+`smtplib.SMTP`/`SMTP_SSL` (not `EmailService`, see D28), so
+`EmailService`'s own retry/exception-handling code still runs for real. A
+`sent_emails` fixture records every send (`to`/`subject`/`body`) and can
+simulate a failed send (`.raise_on_send`) for a future test to assert on —
+built for T1 to inherit, not rewrite. Also: a clean runtime re-measurement
+now that SMTP no longer hits the network.
+
+**Out of scope.** Anything under `app/` or `main.py`. Fixing the SMTP
+credential/design question itself (still a Finding, not a task). Chasing
+the full-suite runtime slowdown beyond the one check the task specified —
+it turned out not to be SMTP (verdict (b) — runtimes stayed at 188–209s
+with SMTP faked); root cause remains open.
+
+**Acceptance — met.** Zero real `smtplib.SMTP.connect()` calls across all
+520 tests, proved with a temporary guard, not assumed. Baseline unchanged
+(`2 failed, 515 passed, 3 skipped`). The three previously-real-emailing
+tests pass identically. No test's assertions changed.
 
 ---
 
@@ -378,6 +443,42 @@ this task is fixed means writing tests against a known defect.
 
 ---
 
+## T1a — Harness API surface proposal (T1's approval gate)
+
+**Why.** T1's own APPROVAL GATE ("show me the harness API surface... before
+writing the rest") needs something concrete to approve, not an abstract
+description reachable only by imagining the eventual code. This step exists
+solely to produce that artifact so T1's gate can actually be cleared.
+
+**In scope**
+- reading the existing HTTP-driving tests and reporting their repeated
+  boilerplate, with citations
+- reporting exactly where the OpenAI and Google Calendar boundaries sit in
+  the code, and whether each is reachable by monkeypatching or needs
+  dependency injection
+- proposing 2–3 concrete harness shapes, each with the same two example
+  tests (a clean happy-path booking; a dirty mid-booking turn) written in
+  full
+- a recommendation, with reasoning, between the proposed shapes
+- answering the backend-selection mechanism, monkeypatch-vs-DI per
+  boundary, calendar-fake failure-mode surface, OpenAI fake
+  script-exhaustion behaviour, and coexistence-with-existing-tests
+  questions T1's design requirements imply
+
+**Out of scope**
+- writing any code — no `tests/harness/`, no fakes, no `conftest.py` change
+- picking the shape — that is Dobre's decision, recorded as a D-entry when
+  T1b implements it
+
+**Acceptance**
+- a written proposal Dobre can approve or redirect, per the process above
+- no files changed except `docs/BACKEND-STATE.md` and this file
+
+**Status: done, Session 23 — awaiting Dobre's shape choice.** See
+`docs/BACKEND-STATE.md`'s Session 23 log entry for the full proposal.
+
+---
+
 ## T1 — End-to-end test harness
 
 **Why.** 314 tests pass and not one drives a message through
@@ -385,6 +486,18 @@ this task is fixed means writing tests against a known defect.
 `AppointmentService.create_appointment()` directly, skipping the router, the
 state machine, the availability check, the calendar write and the email. The
 untested part is exactly the part being sold.
+
+T1's own APPROVAL GATE (below) was satisfied by **T1a**, a separate
+proposal-only step — see above. Dobre approved T1a's hybrid shape; T1
+itself (implemented as "T1b" in conversation, Session 24) is done.
+
+**Status: done, Session 24.** `tests/harness/` built per the hybrid shape;
+one proof test; `FLOWZY_TEST_DB_BACKEND` selection verified both ways
+(container up and down); zero real network calls proved. See D29 in
+`docs/BACKEND-DECISIONS.md` and `docs/BACKEND-STATE.md`'s Session 24 log
+entry for the full account, including two Findings (the calendar
+dual-import-binding gap, and every calendar call site catching bare
+`except Exception`).
 
 **In scope**
 - `tests/harness/` (or the repo's existing conventions if they differ)
