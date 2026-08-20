@@ -9,20 +9,63 @@ Append. Do not rewrite history. Do not delete entries.
 
 ## Current position
 
-**Active task:** T2, blocked — Session 25 found S2 (of T2's own four
-scenarios) fails against current code (a real name-drop defect, not a test
-bug — see Session 25's Findings) and stopped per the task's own "stop and
-report before writing more tests" instruction, before writing S3/S4. Dobre
-reviewed and decided: S2's defect gets fixed in its own task, not recorded
-as known-red; S2's test gets written after that fix lands. Session 26
-implemented S3 and S4 independently per that direction. **S3 also fails**
-— a distinct defect from S2's (see Session 26's Finding) — its test was
-written, confirmed failing, then deleted rather than committed, same
-handling as S2. **S4 passes.** S1 and S4 are done
-(`tests/harness/test_s1_clean_five_field_booking.py`,
-`tests/harness/test_s4_clean_booking_english_client.py`); S2/S3 await
-Dobre's direction (S2's is already decided — fix first; S3's is open). See
-Session 25/26's log entries for the full account.
+**Active task:** none — **T3a is done, Session 30.** Sessions 28/29 found
+three defects across Grupa 2: S7 (collecting-phase email correction was
+silent — `EMAIL_CHANGED_MID_FLOW` wired only for the scheduling phase) and
+S10 (`extract_all_fields()` had no mechanism to resolve "da" against a
+bot-recommended service, burning an unwanted second GPT call on top of
+losing the service). S8 was suspected but not yet checked. **T3a.5**
+(Session 30) investigated S8 first, per its own task's explicit
+instruction — found it was never actually broken (its literal message
+shape isn't a simple affirmation, so it never touches the code path
+Session 12's original Finding was about; it already goes through SC2's own,
+independent, already-correct email-correction check) — then fixed the two
+real defects: `chat.py`'s FRESH_INTENT/PLAIN_ANSWER sites now prepend
+`EMAIL_CHANGED_MID_FLOW` when a collecting-phase turn corrects an
+already-set email; `pending_disambiguation` (T0.6e) is now recorded from
+the bot's own GPT-driven service recommendation (a new
+`find_recommended_services()` helper) and resolved in the idle-phase turn
+handling — one candidate accepts it via the new, Dobre-approved
+`SERVICE_RECOMMENDED_ACCEPTED` wording; two or more asks which one via the
+existing `AMBIGUOUS_SERVICE` wording, with the follow-up turn resolved by
+the pre-existing collecting-phase mechanism unchanged. All six Grupa 2
+scenario tests now pass:
+`tests/harness/test_s5_day_changed_mid_flow.py`,
+`test_s6_service_changed_mid_flow.py`,
+`test_s7_email_corrected_before_confirmation.py`,
+`test_s8_email_corrected_after_confirmation.py`,
+`test_s9_no_at_confirmation.py`,
+`test_s10_recommended_service_accepted.py` (plus
+`test_s10b_recommended_service_multi_candidate.py` for the multi-candidate
+branch, not itself in the table). See D33 and Session 30's log entry for
+the full account, including the by-hand D5 re-verification the task
+required.
+
+**T2 is done, Session 27.** Sessions 25/26 found S2
+and S3 (of T2's own four scenarios) fail against current code — two
+distinct name-handling defects, both on the path a real customer's first
+message takes, both filed as Findings rather than worked around. Dobre
+reviewed and opened **T2.5** to fix them in their own task rather than
+recording either as known-red. Session 27 fixed both: `extract_all_fields()`'s
+composite-mode name guard (`ai_service.py:371-448`) now strips day/date
+vocabulary and the time expression instead of skipping name extraction
+outright when other fields are found alongside it; `chat.py`'s Universal
+name re-ask (`chat.py:1242-1266`) now also checks `not (is_professional and
+_fresh_booking_start)`, so it no longer wins the race against the
+classifier block's own correct handler on a same-turn `idle -> collecting`
+transition. Dobre supplied the approved wording for the re-ask itself —
+`UNIVERSAL_NAME_ASK` (RO "Cum vă numiți?" / EN "What's your name?") — now
+in `app/messages.py`, replacing every reachable hardcoded
+`"Cum te cheamă?"` literal T0.6c's original inventory found (the re-ask,
+and `SERVICE_CHANGE_ACK_NAME`'s own RO text); two genuinely unreachable
+sites were left untouched, per the task's own instruction (T1.5 owns
+those). All four scenario tests now pass:
+`tests/harness/test_s1_clean_five_field_booking.py`,
+`test_s2_all_fields_one_message.py`,
+`test_s3_service_first_no_intent_phrase.py`,
+`test_s4_clean_booking_english_client.py`. See D32 and Session 27's log
+entry for the full account, including the by-hand D5 re-verification the
+task required.
 
 T0.8 is done as of Session 17 (migration 006's
 revision id repaired to fit `version_num`'s VARCHAR(32) column; the chain
@@ -201,9 +244,23 @@ showed **0 real network connects**, then was deleted — not part of the
 permanent suite. `tests/conftest.py` — confirmed untouched by `git diff
 --stat`. Full account, per-boundary decision table, and both Findings in
 D29 and Session 24's log entry.
-**Last session:** Session 26 — 2026-08-20 — T2, still blocked (S3
+**Last session:** Session 30 — 2026-08-20 — T3a.5 (fixed both real
+name-handling/email-correction defects S7/S10 exposed; S8 investigated and
+found not broken; S5-S10 all pass; T3a now done; see this session's own log
+entry).
+**Previous session:** Session 29 — 2026-08-20 — T3a, still blocked (S9 done and
+passing; S10 confirmed as the pre-announced known defect, test written and
+deleted; S7/S8 remain blocked on Dobre's fix-first decision; see its own
+log entry).
+**Previous session:** Session 28 — 2026-08-20 — T3a, blocked (S5/S6 done and
+passing; S7 found to fail against current code, stopped before S8/S9/S10;
+see its own log entry).
+**Previous session:** Session 27 — 2026-08-20 — T2.5 (fixed both name-handling
+defects S2/S3 exposed; S1/S2/S3/S4 all pass; T2 now done; see its own log
+entry).
+**Previous session:** Session 26 — 2026-08-20 — T2, still blocked (S3
 implemented and found to fail against current code, a distinct defect from
-S2's; S4 implemented and passing; see this session's own log entry).
+S2's; S4 implemented and passing; see its own log entry).
 **Previous session:** Session 25 — 2026-08-20 — T2, blocked (S1 done and
 passing; S2 found to fail against current code, stopped before writing
 S3/S4; see its own log entry).
@@ -337,21 +394,62 @@ against current code, then deleted rather than committed (same handling as
 S2; see Findings and this session's log entry), so it does not appear in
 the baseline. `pytest -q`, run after S4 was written: **`2 failed, 518
 passed, 3 skipped, 0 xfailed`** (517 + 1). Both known-red failures
-byte-identical to Session 25's. Every later task's "no new failures
-introduced" (BACKEND.md §8) is now measured against **2 failed, 518
+byte-identical to Session 25's.
+**Baseline moved again, Session 27 (T2.5, S2 + S3).** Both defects fixed,
+both scenarios' tests written for real this time —
+`tests/harness/test_s2_all_fields_one_message.py` and
+`test_s3_service_first_no_intent_phrase.py`. `pytest -q`, run after both
+were written: **`2 failed, 520 passed, 3 skipped, 0 xfailed`** (518 + 2).
+Both known-red failures byte-identical to Session 26's — confirmed
+byte-identical, not just same count, since T2.5 touches `ai_service.py`/
+`chat.py`, files those two failures do not depend on. `FLOWZY_TEST_DB_BACKEND=postgres
+pytest tests/harness -q` → `5 passed` (proof + S1 + S2 + S3 + S4). Every
+later task's "no new failures introduced" (BACKEND.md §8) is now measured
+against **2 failed, 520 passed, 3 skipped, 0 xfailed.**
+**Baseline moved again, Session 28 (T3a, S5 + S6).**
+`tests/harness/test_s5_day_changed_mid_flow.py` and
+`test_s6_service_changed_mid_flow.py` are the only new tests this session
+keeps — S7's own test was written, confirmed failing, then deleted rather
+than committed (same handling as S2/S3), so it does not appear in the
+baseline. `pytest -q`, run after both were written: **`2 failed, 522
+passed, 3 skipped, 0 xfailed`** (520 + 2). Both known-red failures
+byte-identical to Session 27's. `FLOWZY_TEST_DB_BACKEND=postgres pytest
+tests/harness -q` → `7 passed` (proof + S1 + S2 + S3 + S4 + S5 + S6).
+Every later task's "no new failures introduced" (BACKEND.md §8) is now
+measured against **2 failed, 522 passed, 3 skipped, 0 xfailed.**
+**Baseline moved again, Session 29 (T3a, S9 only).**
+`tests/harness/test_s9_no_at_confirmation.py` is the only new test this
+session keeps — S10's own test was written, confirmed failing (the
+pre-announced known defect), then deleted rather than committed, so it
+does not appear in the baseline. `pytest -q`, run after S9 was written:
+**`2 failed, 523 passed, 3 skipped, 0 xfailed`** (522 + 1). Both known-red
+failures byte-identical to Session 28's. `FLOWZY_TEST_DB_BACKEND=postgres
+pytest tests/harness -q` → `8 passed` (proof + S1-S6 + S9). Every later
+task's "no new failures introduced" (BACKEND.md §8) is now measured
+against **2 failed, 523 passed, 3 skipped, 0 xfailed.**
+**Baseline moved again, Session 30 (T3a.5, S7 + S8 + S10 + S10-multi).**
+`tests/harness/test_s7_email_corrected_before_confirmation.py`,
+`test_s8_email_corrected_after_confirmation.py`,
+`test_s10_recommended_service_accepted.py`, and
+`test_s10b_recommended_service_multi_candidate.py` are the four new tests
+this session — all four written for real and kept, none deleted, since all
+three defects were fixed (S8 confirmed not broken). `pytest -q`, run after
+all four were written: **`2 failed, 527 passed, 3 skipped, 0 xfailed`**
+(523 + 4). Both known-red failures byte-identical to Session 29's —
+confirmed byte-identical (`KeyError: 'message'`, the same
+`X-RateLimit-Limit` assertion), not just same count.
+`FLOWZY_TEST_DB_BACKEND=postgres pytest tests/harness -q` → `12 passed`
+(proof + S1-S10 + S10-multi). Every later task's "no new failures
+introduced" (BACKEND.md §8) is now measured against **2 failed, 527
 passed, 3 skipped, 0 xfailed.**
-**Blocked on:** T2 — two open defects block S2 and S3's tests:
-S2's (`extract_all_fields()`'s composite-mode name guard,
-`ai_service.py:382-386`) — Dobre has already decided: fixed in its own task,
-not recorded as known-red, S2's test written after. S3's (the "Universal
-name re-ask" short-circuit firing before the correct same-turn handler,
-`chat.py:1242-1257` vs. `chat.py:238-242`) — found this session, direction
-not yet given. Nothing for T0, T0.5, T0.6, T0.6b, T0.6c, T0.6d, T0.6e,
-T0.6f, T0.7, T0.10, T1a or T1 (all done). T1.5 (structural follow-on
-unifying the *control flow* that produced the divergent-wording duplication
-T0.6d's text unification addressed) remains gated behind T1 — T1 is now
-done, so T1.5 is unblocked on that front (still not started).
-T2/T3 (the scenario suites T1 exists to support) can now begin.
+**Blocked on:** nothing for T0, T0.5, T0.6, T0.6b, T0.6c, T0.6d, T0.6e,
+T0.6f, T0.7, T0.10, T1a, T1, T2, T2.5, T3a or T3a.5 (all done). T1.5
+(structural follow-on unifying the *control flow* that produced the
+divergent-wording duplication T0.6d's text unification addressed) remains
+gated behind T1 — T1 is now done, so T1.5 is unblocked on that front (still
+not started). T3 (the remaining 12-scenario behaviour table, its own
+approval gate) is the only open item in this family — T3a (Grupa 2, S5-S10)
+is now fully done.
 
 **T0 — done.** Migration 007 has been run against the **local dev database
 only** (`alembic current` → `007_add_api_key_to_clients (head)`, verified
@@ -385,8 +483,11 @@ verification repeated there before this is truly done end-to-end.
 | T0.10 | done | Session 6 (added), Session 13 (done) | turn classification (FRESH_INTENT/AMBIGUOUS_SERVICE/INVALID_NAME/question-signal split) replacing SC4; service disambiguation and name-obscenity validation; see D20 and Session 13's log entry |
 | T1a | done (approved) | Session 23 (added + done) | proposal-only step created to satisfy T1's own APPROVAL GATE; no code, no `tests/harness/`, no `tests/conftest.py` change; verified OpenAI and Calendar boundaries are fakeable without an `app/` change; proposed 3 harness shapes (turn-by-turn, declarative, hybrid) with full example tests each, recommended the hybrid; answered backend-selection, monkeypatch-vs-DI, calendar-fake failure modes, and script-exhaustion questions; see Session 23's log entry. **Approved by Dobre, Session 24: hybrid shape, plus `.turns` mandatory + `.run()`/`.send()` convention doc.** |
 | T1 | done | Session 24 (T1b: implemented) | `tests/harness/` built per T1a's approved hybrid shape (D29): `Conversation`/`Turn` (`.send()`/`.run()`/`.turns`/`__repr__`), `OpenAIFake` (replaces `AIService.client`, scriptable, `OpenAIScriptExhausted` on overrun), `CalendarFake` (5 modes, patched into **both** `get_calendar_service` import bindings — see D29 Finding), SMTP reused unchanged (D28), `two_tenant_clients` (real `demo_professional`/`demo_starter` folder config via `Client.from_config_dict`), `FLOWZY_TEST_DB_BACKEND` (sqlite default/postgres opt-in, loud `RuntimeError` on unreachable Postgres, `postgres_only` skip hook scoped to `tests/harness/conftest.py`); exactly one proof test (`test_proof_happy_path.py`); baseline reconciled to confirmed `515`, now `516` (+1); `tests/conftest.py` untouched; zero real network calls proved with a temporary guard, 0 hits; see D29 and Session 24's log entry |
-| T2 | blocked | Session 25 (added, blocked), Session 26 (S3 also blocked, S4 done) | S1 and S4 done and passing; S2 ("dă tot deodată") blocked on Dobre's decision to fix its defect in its own task first (not recorded as known-red — `extract_all_fields()`'s composite-mode guard, `ai_service.py:382-386`); S3 ("începe direct cu serviciul") also fails, a *distinct* defect — the "Universal name re-ask" short-circuit (`chat.py:1242-1257`) fires before the same-turn `awaiting_field="name"` assignment (`chat.py:238-242`) reaches the correct approved-wording handler; both S2 and S3's tests were written, confirmed failing, then deleted rather than committed as new known-red — see Findings and Session 25/26 log entries |
-| T3 | not started | — | approval gate on the 12-scenario behaviour table |
+| T2 | done | Session 25 (added, blocked), Session 26 (S3 also blocked, S4 done), Session 27 (T2.5 fixed both defects — S1/S2/S3/S4 all pass) | All four Grupa 1 scenarios pass: `tests/harness/test_s1_clean_five_field_booking.py`, `test_s2_all_fields_one_message.py`, `test_s3_service_first_no_intent_phrase.py`, `test_s4_clean_booking_english_client.py`. S2/S3's defects (name-drop in `extract_all_fields()`'s composite guard; the Universal name re-ask outrunning `_fresh_booking_start`) were fixed in T2.5, not worked around — see D32 |
+| T2.5 | done | Session 27 (added + done) | Fixed the two name-handling defects T2 exposed: `extract_all_fields()`'s composite-mode name guard (`ai_service.py:371-448`) now strips day/date vocabulary and the time expression instead of skipping outright; `chat.py`'s Universal name re-ask (`chat.py:1242-1266`) now also checks `not (is_professional and _fresh_booking_start)`. Added `UNIVERSAL_NAME_ASK` to `app/messages.py` (Dobre-approved: RO "Cum vă numiți?" / EN "What's your name?") and routed both reachable hardcoded-literal sites through it (the re-ask itself, and `SERVICE_CHANGE_ACK_NAME`'s own RO text); left the two unreachable dict literals (`chat.py:1695`, `chat.py:1796`, both downstream of a GPT call that cannot happen in collecting/scheduling phase) untouched, per the task's own instruction — T1.5 owns those. One pinned test updated (`test_messages.py::test_service_change_ack`, argued in writing, not quietly adjusted) for the wording change Dobre approved this session; zero other regressions across the full suite. See D32 |
+| T3a | done | Session 28 (added, blocked), Session 29 (S9 done, S10 confirmed-and-deleted known defect), Session 30 (T3a.5 fixed all three defects — S5-S10 all pass) | All six Grupa 2 scenarios pass: `tests/harness/test_s5_day_changed_mid_flow.py`, `test_s6_service_changed_mid_flow.py`, `test_s7_email_corrected_before_confirmation.py`, `test_s8_email_corrected_after_confirmation.py`, `test_s9_no_at_confirmation.py`, `test_s10_recommended_service_accepted.py` (plus `test_s10b_recommended_service_multi_candidate.py` for Dobre's multi-candidate decision, not in the table itself). S7's and S10's defects were fixed in T3a.5, not worked around; S8 was investigated and found not actually broken — see D33 |
+| T3a.5 | done | Session 30 (added + done) | Fixed the two real defects T3a exposed (S8 investigated, found not broken — no fix needed): (1) collecting-phase `EMAIL_CHANGED_MID_FLOW` — `chat.py`'s FRESH_INTENT/PLAIN_ANSWER sites now prepend the ack (computed once after the extraction merge, unconditionally initialized near `_fresh_booking_start` to avoid an unbound-variable hazard on the SC2-SKIP fallthrough path) rather than staying silent; (2) `pending_disambiguation` (T0.6e) reused for a GPT-recommended service — recorded from the bot's own idle-phase GPT reply via a new `find_recommended_services()` helper (collects every exact service-name match, unlike `find_service_candidates()`'s single-match-and-stop design built for a customer's own message), resolved in the idle-phase turn handling before ordinary intent detection; 1 candidate → new `SERVICE_RECOMMENDED_ACCEPTED` key ("Am notat: {service}. Cum vă numiți?", Dobre-approved), 2+ candidates → existing `AMBIGUOUS_SERVICE` wording, resolved on the *next* turn entirely by the pre-existing collecting-phase `pending_disambiguation` block, unchanged. Zero regressions across the full suite. See D33 |
+| T3 | not started | — | approval gate on the 12-scenario behaviour table; T3a (Grupa 2, S5-S10) is done |
 | T4 | not started | — | |
 | T5 | not started | — | approval gate on quota boundary behaviour |
 | T6 | not started | — | approval gate on failure surfacing mechanism |
@@ -1213,6 +1314,10 @@ why it matters.
   failures", 2026-08-07), before T0 even started. Nothing in
   `BACKEND-DECISIONS.md` argues for it, and it was never revisited across
   T0.6-T0.10's extensive rework of this same function.
+  **[FIXED 2026-08-20, Session 27, T2.5]** The guard is kept, not deleted
+  — it now strips the day/date vocabulary and time expression it used to
+  defend against by skipping entirely, then validates the residual
+  candidate through the same checks as before. See D32.
 - 2026-08-20, T2 (Session 25): **direct consequence of the Finding above —
   the customer is re-asked for their name in the wrong, unapproved
   register.** With `name` dropped, `chat.py`'s "Universal name re-ask"
@@ -1232,6 +1337,12 @@ why it matters.
   report before writing more tests" instruction, `tests/harness/
   test_s2_*.py` was not written, and S3/S4 were not attempted this session —
   see Session 25's log entry.
+  **[FIXED 2026-08-20, Session 27, T2.5]** `app/messages.py` gained
+  `UNIVERSAL_NAME_ASK` (RO "Cum vă numiți?" / EN "What's your name?",
+  approved by Dobre); the Universal name re-ask now renders it via
+  `get_message()` instead of the hardcoded literal.
+  `tests/harness/test_s2_all_fields_one_message.py` written and passing.
+  See D32.
 - 2026-08-20, T2 (Session 26): **S3 ("client care începe direct cu
   serviciul" — bare service name, no booking-intent phrase) also fails
   against current code — a distinct defect from S2's, sharing only the same
@@ -1268,6 +1379,101 @@ why it matters.
   `"name"` within the turn that also transitions `idle -> collecting`) and
   passes — see Session 26's log entry for the full account of both S3 and
   S4.
+  **[FIXED 2026-08-20, Session 27, T2.5]** The Universal name re-ask now
+  also checks `not (is_professional and _fresh_booking_start)`, so it
+  no longer wins the race against the classifier block's own
+  `_fresh_booking_start` handling.
+  `tests/harness/test_s3_service_first_no_intent_phrase.py` written again
+  and passing. See D32.
+- 2026-08-20, T3a (Session 28): **S7 ("corectează emailul înainte de
+  confirmare") fails against current code — collecting-phase email
+  correction is completely silent, no acknowledgment of any kind.**
+  `extract_all_fields()`'s email step (`ai_service.py:315-319`) always
+  overwrites `booking_state["email"]` with a new address found in the
+  message (D8, by design) — but nothing downstream in the `collecting`
+  phase ever compares the old and new values to emit
+  `EMAIL_CHANGED_MID_FLOW`. Both existing sites that DO emit it are
+  `scheduling`-phase only: `chat.py:790-825` (SC-CONFIRM's affirmation
+  branch, T0.6d Part C.2) and `chat.py:905-925` (SC2's own check, T0.7,
+  labeled "the only place a corrected email can be captured once phase
+  reaches scheduling" in its own comment at `chat.py:911`). Reproduced
+  directly against `sample_client`: `"vreau o programare"` →
+  `"Tuns bărbați"` → `"Ion Popescu"` → `"ion@exempu.ro"` (accepted, not a
+  recognized-provider typo) → `"scuze, ion@exemplu.ro"` → the reply is the
+  next field's ordinary re-ask (`"Lucrăm de luni până joi... În ce zi
+  doriți programarea?"`), not
+  `get_message("EMAIL_CHANGED_MID_FLOW", "ro").format(email=...)`.
+  `booking_state["email"]` *is* correctly updated to the new address (D8's
+  own overwrite mechanism works) — only the acknowledgment is missing.
+  This matches T0.7's own historical scope note exactly: "email correction
+  now reachable in the scheduling phase (SC2)" — the collecting-phase gap
+  was never closed by any later session (T0.6d, T0.6e, T0.6f, T0.10).
+  `tests/harness/test_s7_email_corrected_before_confirmation.py` was
+  written to the table's exact specification, confirmed failing, then
+  deleted rather than committed — same handling as S2/S3 (Sessions
+  25/26). Per the task's own "stop and report before writing the rest"
+  instruction, S8, S9 and S10 were not attempted this session.
+  **[STATUS 2026-08-20, Session 29]** Dobre decided: S7 and S8 (both
+  email-correction gaps) get fixed together in their own task, not
+  recorded as known-red — same pattern as S2's. Their tests get written
+  after that fix lands. S9 and S10 (neither touches email correction)
+  proceeded independently this session — see below.
+  **[FIXED 2026-08-20, Session 30, T3a.5]** `chat.py`'s FRESH_INTENT and
+  PLAIN_ANSWER sites (the two `_cls_field_prompt()`-based return sites)
+  now prepend `EMAIL_CHANGED_MID_FLOW` when the merge just changed an
+  already-set email — computed once, immediately after the extraction
+  merge, using the existing `_old_email_before_extract` variable.
+  `tests/harness/test_s7_email_corrected_before_confirmation.py` written
+  and passing. S8 was investigated in the same session and found not
+  actually broken (see the S8 Finding this file never needed — reported
+  in Session 30's log entry instead) — its own test,
+  `tests/harness/test_s8_email_corrected_after_confirmation.py`, also
+  passes, unchanged code. See D33.
+- 2026-08-20, T3a (Session 29): **S10 ("da" to the service the bot itself
+  recommended) confirmed as a real, reproducible defect — the known defect
+  the table's own `(defect cunoscut)` label already named, now proven
+  end-to-end through the harness rather than described only in the task
+  prompt.** Reproduced against `sample_client`
+  (`service_durations={"Detartraj": 30}`): message `"vreau ceva pentru
+  curatare"` (no literal service name, `is_booking_intent` and
+  `find_service_in_message` both `None`/`False`) legitimately reaches GPT
+  in idle phase — not a D5 violation, this is exactly the "genuinely novel"
+  turn D5 carves out — scripted to reply "Pentru curățare vă recomand
+  detartraj. Doriți o programare?"; `booking_state` after that turn is
+  completely untouched (`phase` stays `idle`, `service` stays `None`) since
+  nothing in Python parses a GPT recommendation into state, only the raw
+  reply text is stored in chat history. On `"da"`: `extract_all_fields()`
+  is never even called (phase never left `idle`), `is_booking_intent("da")`
+  and `find_service_in_message("da", ...)` are both negative, so the
+  message falls through to a **second** GPT call — with only one scripted
+  reply provided (matching the fixed behaviour the table specifies: zero
+  further GPT calls), that second call raised `OpenAIScriptExhausted`,
+  caught by `AIService.chat()`'s own error handling and surfaced to the
+  customer as `OPENAI_GENERIC_ERROR` ("Eroare tehnică..."). `booking_state["service"]`
+  stayed `None` throughout. `tests/harness/test_s10_recommended_service_accepted.py`
+  was written to the table's spec, run, confirmed failing on
+  `assert state["service"] == "Detartraj"` (`None == 'Detartraj'`), then
+  deleted rather than committed — same handling as S2/S3/S7. The table's
+  own new approved wording ("Am notat: {service}. Cum vă numiți?" / "Noted:
+  {service}. What's your name?") was deliberately NOT added to
+  `app/messages.py` this session, per the task's own instruction — it
+  belongs with the eventual fix.
+  **[FIXED 2026-08-20, Session 30, T3a.5]** `pending_disambiguation`
+  (T0.6e) reused, not a new mechanism — recorded from the bot's own
+  idle-phase GPT reply (a new `find_recommended_services()` helper,
+  collecting every exact service-name match rather than stopping at the
+  first the way `find_service_candidates()` does), resolved in the
+  idle-phase turn handling before the ordinary intent-detection checks.
+  Single candidate → the approved `SERVICE_RECOMMENDED_ACCEPTED` wording,
+  now in `app/messages.py`. Two or more → Dobre's own decision: ask which
+  one via the existing `AMBIGUOUS_SERVICE` wording, no new text; the
+  follow-up turn is resolved by the pre-existing collecting-phase
+  `pending_disambiguation` block, unchanged, zero new code needed for it.
+  `tests/harness/test_s10_recommended_service_accepted.py` written again
+  and passing; `test_s10b_recommended_service_multi_candidate.py` added
+  for the multi-candidate branch. Both the recommendation turn and the
+  "da" turn's own GPT call count are asserted — the "da" turn itself makes
+  zero GPT calls. See D33.
 
 ## Ideas parked
 
@@ -4009,3 +4215,643 @@ straight to name" path exists beyond S3's bare-service-name case (e.g. a
 message combining an explicit intent phrase *and* the service name in one
 go, never tried this session) that would hit the same `chat.py:1242` timing
 bug.
+
+### Session 27 — 2026-08-20 — T2.5 (fix the two name-handling defects S2/S3 exposed)
+
+Did: verified both Findings' citations before touching anything, per the
+task's explicit instruction not to re-diagnose. `ai_service.py:382-386`
+(Defect 1) — unchanged, confirmed by reading. `chat.py:1242-1257` (Defect
+2) — unchanged, confirmed by reading.
+
+**Defect 1.** Read the guard before changing it, per the task's own
+instruction. Found no test pins its specific behaviour: exhaustively
+grepped `tests/*.py` for any call combining `awaiting_field == "name"` with
+an email/day/time-bearing message in the same `extract_all_fields()` call —
+zero matches. The one existing test that looks adjacent
+(`test_email_in_message_blocks_name_extraction`,
+`tests/test_collected_hint.py:511`) uses `EMPTY_STATE`
+(`awaiting_field=None`), so it never reaches this guard's branch at all —
+it exercises a *different* mechanism (the whole message being consumed by
+the email-stripping step, leaving an empty candidate). Found the guard's
+real, legitimate purpose by tracing what T0.10's own comment
+(`chat.py:1394-1400`, "reverted spurious composite name extraction")
+already documents about a *related* problem it doesn't fully solve: that
+comment says extraction dragging in a garbage "name" from leftover message
+text is a real risk, and its own fix only covers the question-plus-service
+case. Verified by hand what the *day* case specifically would do if the
+guard were simply deleted: a message like "sunt Ion Popescu, marți" (name +
+a bare weekday, no digit) would, after the existing noise-word/service/email
+stripping (none of which touch weekday names), leave "Ion Popescu marți" —
+a candidate that passes every remaining check (length, no digit, no "?", no
+",", not affirmation, not a noise word, not booking intent, not a known
+service, ≤3 words) and would be accepted as the name verbatim. That is the
+actual leak the guard was built to prevent — not email (already regex-
+stripped unconditionally) and not time (extraction requires a digit per
+`_extract_time()`, which the digit check downstream already rejects on its
+own). Kept the guard, per the task's explicit "do not simply delete it"
+instruction — turned its unconditional skip into targeted stripping
+instead: a weekday/month/relative-date-vocabulary regex (built from the
+same `USER_INPUT_TO_WEEKDAY`/`ALL_MONTH_NAMES`/`_RELATIVE_DATE_PHRASES`
+module constants the day-matcher itself uses, so there is one source of
+vocabulary, not two) removes the date word from the candidate before
+validation, gated on either the field having actually been extracted this
+turn (`"day" in found`) or the raw message containing a recognised date
+word even when extraction didn't resolve one (covers a day name the
+calendar has no slots for — `find_matching_day` returns `None` in that
+case, so `"day" in found` alone would have missed it). Building the actual
+S2 message end to end (a throwaway diagnostic, `client, db_session,
+sample_client, calendar_fake, openai_fake` fixtures, deleted before this
+session ended) surfaced a second, related gap the Finding hadn't named:
+"la 10" (the time phrase) left a bare "10" in the candidate after the new
+date-word stripping, still tripping the digit check — the guard's original
+skip had *also* been silently absorbing this, for the same underlying
+reason (nothing strips a time expression's own digits before the digit
+check runs). Added the same targeted-stripping treatment for time,
+reusing `_extract_time()`'s own three regex patterns to remove exactly the
+matched span, gated on `"time" in found or "_rejected_time" in found`.
+
+**Defect 2.** Confirmed `_fresh_booking_start` is a genuine same-turn flag,
+not a stand-in — already computed (`chat.py:205`, set `True` at
+`chat.py:244`) and already consulted downstream by the classifier block
+(`chat.py:1442-1452`) for exactly the condition this defect is about.
+Reused it rather than inventing a new flag, per the task's own instruction.
+**Caught before writing the fix, not after:** `_fresh_booking_start` is
+only ever assigned inside `if is_professional:` (nested three levels deep,
+inside that block's own not-abort `else:`) — for a Starter-plan client's
+request, that assignment never executes, so referencing the bare name
+unconditionally at `chat.py:1242` would raise `UnboundLocalError` the first
+time a Starter client's `booking_state` ever happened to have
+`awaiting_field == "name"`. The existing code one condition earlier in the
+same `if` (`not (is_professional and is_question_signal(msg, language))`)
+already uses exactly this short-circuit-guard pattern for the identical
+reason; the fix adds `and not (is_professional and _fresh_booking_start)`
+in the same style, so `is_professional` being `False` short-circuits before
+`_fresh_booking_start` is ever evaluated. Verified by hand, not just by
+reading: for Professional clients, `_fresh_booking_start` is `True` exactly
+on the turn that both transitions `idle -> collecting` *and* leaves
+`awaiting_field == "name"` immediately — S3's own trigger — and `False` on
+every other turn, including S1's turn 2 (see below).
+
+**Approved wording.** Added `UNIVERSAL_NAME_ASK` to `app/messages.py` (RO
+"Cum vă numiți?" / EN "What's your name?", supplied by Dobre this session).
+Routed `chat.py:1257`'s hardcoded ternary through `get_message()`.
+
+**The other "Cum te cheamă?" sites.** Grepped `app/` and `tests/` for every
+occurrence, cross-referenced against T0.6c's own original inventory
+(`docs/BACKEND-STATE.md`, Session 9: 5 occurrences, `generate_booking_message()`
+already correct as of T0.6b, `chat.py:288` service-change-ack — now
+`SERVICE_CHANGE_ACK_NAME` — reachable, `chat.py:1078` universal re-ask —
+now `chat.py:1257` — reachable, `chat.py:1255`/`chat.py:1356` — now
+`chat.py:1695`/`chat.py:1796` — both unreachable). Confirmed the two
+"unreachable" sites are still unreachable by reading their guards: both sit
+strictly after `ai_service.chat()`'s own call (`chat.py:1627`), and every
+branch of the T0.10 classifier block (`chat.py:1316-1581`) that runs ahead
+of it for a Professional client in `collecting`/`scheduling` phase returns
+early — the one branch that itself calls GPT (`topic == "other"`,
+`chat.py:1557-1581`) also returns immediately after, so the two `_fc_fup_ro`/
+`_follow_up_ro` dicts containing "Cum te cheamă?" (`chat.py:1695`,
+`chat.py:1796`) can never execute for a Professional client in either
+phase. Left both untouched, exactly as the task instructed — they belong
+to T1.5's restructuring, not an additive fix here. Routed the one remaining
+reachable site: `SERVICE_CHANGE_ACK_NAME`'s own RO text
+(`"Schimbăm la {service}! Cum te cheamă?"` -> `"Schimbăm la {service}!
+Cum vă numiți?"`) — a data-only change to the message string, not a
+`chat.py` control-flow change, so it stays within "additive or in-place."
+Its EN text already matched the approved wording and was left unchanged.
+
+**Regression:** `tests/test_messages.py::test_service_change_ack` pinned
+the old `SERVICE_CHANGE_ACK_NAME` RO text and failed once that string
+changed. Argued in writing, not quietly adjusted, per BACKEND.md §4/D6:
+the old assertion encoded wording the task's own approval gate just
+replaced with Dobre-supplied text this session — the same shape as D8's
+"the test encoded behaviour a later decision explicitly changed," not a
+stale-test cleanup invented after the fact. Updated the assertion and
+added a comment naming T2.5/D32 as the reason, matching the file's own
+established pattern for this class of change.
+
+**Tests.** Wrote `tests/harness/test_s2_all_fields_one_message.py` (one
+turn, everything at once, asserts the exact `FINAL_CONFIRMATION` +
+`FINAL_CONFIRMATION_EMAIL_LINE` text, every field populated, then a second
+turn confirming the booking actually completes — not just that the fields
+sit in `booking_state`) and re-wrote
+`tests/harness/test_s3_service_first_no_intent_phrase.py` (deleted at the
+end of Session 26; identical to that deleted version). Both pass on the
+first run after the fixes, no iteration needed.
+
+**D5, verified by hand as the task required, not just "the test passed."**
+Traced all 8 turns of
+`TestD5ZeroGptCallsPreserved::test_full_clean_booking_and_a_mid_scheduling_email_correction_never_call_gpt`
+against both changed functions:
+- Turn 1 ("vreau o programare"): no service is named, so nothing is
+  prefilled — `awaiting_field` lands on `"service"`, never `"name"`, this
+  turn. Neither fix's condition is reachable.
+- Turn 2 ("Tuns bărbați"): `awaiting_field` enters this turn as `"service"`
+  (set turn 1) — Defect 2's `awaiting_field == "name"` check is `False`
+  before my added clause is ever evaluated. In `extract_all_fields()`, the
+  NAME section's `_awaiting_name` is `True` only via `"service" in found`
+  (not via `awaiting_field == "name"`, which is still `"service"` here) —
+  under both old and new code this reaches composite mode, strips the
+  entire message as the matched service name, leaves an empty candidate,
+  rejected by the length check. Identical outcome, old vs. new.
+- Turn 3 ("Ion Popescu"): `awaiting_field` is now `"name"`, but the message
+  contains no email/day/time and no date word — `_has_date_word` is
+  `False`, `_composite` is `False` under both old and new code (my added
+  triggers are all false) — non-composite path, unchanged, name extracted
+  normally.
+- Turns 4-8 ("ion.gresit@test.ro", "marți", "10:00", the mid-scheduling
+  email correction, "da"): `booking_state["name"]` is already set from turn
+  3 onward, so `extract_all_fields()`'s entire NAME section is skipped at
+  its own outer guard (`if not booking_state.get("name"):`) regardless of
+  either fix — Defect 1 cannot touch these turns at all. `awaiting_field`
+  is `"email"`/`"day"`/`"time"`/(scheduling phase) for the rest of the
+  conversation, never `"name"` again — Defect 2 cannot touch these turns
+  either.
+No turn newly short-circuits or newly escalates to GPT. Ran it to confirm:
+still passes, part of the 374-test targeted regression run below.
+
+**S1 vs. S3, explained as the task asked, not just re-verified.** S1's turn
+2 sends the identical message S3 sends as its turn 1 ("Tuns bărbați") — the
+Finding's own claim was that the only difference is `awaiting_field`'s
+value at the `chat.py:1242` check. Confirmed by hand: in S1, turn 1 ("vreau
+o programare") already consumed the `idle -> collecting` transition and set
+`awaiting_field = "service"` (no service named in that message) — so by
+turn 2, `_fresh_booking_start` is `False` (a fresh per-request local,
+S1's turn 2 never re-enters the `if phase == "idle":` block) and
+`awaiting_field` is `"service"`, not `"name"` — Defect 2's whole condition
+was already `False` before my fix existed, for a reason unrelated to the
+fix. In S3, the *same* message is the *first* message — service is
+detected and prefilled in the same turn that transitions `idle ->
+collecting`, so `awaiting_field` becomes `"name"` and `_fresh_booking_start`
+becomes `True`, both within that one request. Before the fix, this made
+Defect 2's condition `True` (short-circuit fires, wrong literal); after the
+fix, the added `not (is_professional and _fresh_booking_start)` clause
+makes it `False` (short-circuit doesn't fire), so S3 now falls through to
+the *same* `_cls_field_prompt()` call S1's turn 2 already used —
+`generate_booking_message()`'s `ASK_NAME` branch, `get_message("ASK_NAME",
+"ro")` — both paths render the identical approved text. The two turns don't
+share a code path by coincidence; they now share it because the fix stops
+`_fresh_booking_start` from being ignored at exactly the one check that
+used to treat them differently.
+
+Did not: restructure `chat.py` — every change is either one added `and
+not (...)` clause (Defect 2) or in-place edits inside the existing NAME
+section of `extract_all_fields()` (Defect 1), same shape D21/D24/D25 used.
+Did not change D20's classification order — the classifier block itself is
+untouched; both fixes sit *before* it (Defect 2) or inside a function it
+calls into (Defect 1), neither reorders any of its steps. Did not edit any
+`clients/*/config.json`. Did not touch either of the two known-red baseline
+failures.
+
+Broke and fixed: the time-expression leak above (found via the diagnostic,
+not the original Finding) — fixed in the same session, before any test was
+considered done, not left for a later pass.
+
+Verified, per the task's own list: `pytest tests/test_bug_fixes.py
+tests/test_collected_hint.py tests/test_messages.py
+tests/test_t07_defects.py tests/test_t06d_day_outcomes_and_wording.py
+tests/test_t06e_defects.py tests/test_t06f_defects.py
+tests/test_t10_classification.py -q` (targeted regression set covering
+every existing test that touches `extract_all_fields()`,
+`generate_booking_message()`, or the booking short-circuits) → `374
+passed`, run twice (once after each of Defect 1's two stripping additions)
+— both clean. `pytest -q` (SQLite, full suite) → `2 failed, 520 passed, 3
+skipped, 0 xfailed` (518 + 2 — S2 and S3 are the only new tests; both
+known-red failures byte-identical to Session 26's). `tests/harness -q`
+(all five: proof, S1, S2, S3, S4) → `5 passed`, both standalone and
+together. `FLOWZY_TEST_DB_BACKEND=postgres pytest tests/harness -q`
+(container `flowzy-pg` already running) → `5 passed`.
+
+Updated `docs/BACKEND-STATE.md` (this entry; marked all three T2 Findings
+FIXED with a pointer here rather than deleting them; Task status T2 row
+moved to done, T2.5 row added; Current position; baseline moved to 520)
+and `docs/BACKEND-DECISIONS.md` (D32: both fixes, why the guard was
+stripped-not-deleted, why `_fresh_booking_start` was reused, the approved
+wording's arrival, the two unreachable sites, a Revisit-if).
+
+Open questions: whether the residual "day mentioned via a bare number
+alongside a name, no weekday word" composite case (e.g. "Ion Popescu, pe
+25") deserves the same stripping treatment — not covered by either Finding
+or by S2's own table example, left as a known, narrower gap (falls back to
+re-asking the name, not a data-loss bug) rather than expanded scope; T1.5's
+own eventual `chat.py` restructuring should decide whether the two
+unreachable dict literals get deleted outright or converted to
+`get_message()` calls that simply never fire — cheaper to decide once,
+during that rewrite, than piecemeal here.
+
+### Session 28 — 2026-08-20 — T3a (Grupa 2 — S5/S6 done, S7 found blocked)
+
+Did: read `docs/SCENARII-COMPORTAMENT.md`'s Grupa 2 (S5-S10) in full before
+writing anything, per the task's own instruction. Confirmed the harness
+(`tests/harness/`) needed no changes for these six scenarios — reused
+`Conversation.run()`/`.send()`, `calendar_fake`, `openai_fake`,
+`sent_emails`, `sample_client` exactly as T2/T2.5 left them.
+
+**S5** (day changed mid-flow, `chat.py:648-673`'s day-change short-circuit):
+wrote the test — `sample_client`, two available days (Tuesday/Wednesday),
+service/name/email/day all given, then "de fapt miercuri" instead of a
+time. First run failed on a wording mismatch (`"Miercuri, 26 august"` vs.
+`"miercuri, 26 august"`) — traced to my own test, not the app: this
+short-circuit renders the day phrase via `_day_phrase_from_state(...,
+capitalize=False)` (`chat.py:660`), unlike `generate_booking_message()`'s
+own `ASK_TIME_WITH_SLOTS` branch (`capitalize=True`), which I'd
+copy-pasted the pattern from without checking this specific call site.
+Fixed the test's own expected value, not the app — passed on the second
+run. `booking_state["day"]` changed, `time` cleared, service/name/email
+untouched, `openai_fake.call_count == 0` — all per the table.
+
+**S6** (service changed mid-flow, `chat.py:269-299`): `sample_client` with
+two configured services (`"Tuns bărbați"`, `"Vopsit"` — substituted for the
+table's illustrative "albire", which isn't in any client config used by
+this harness; same substitution pattern T2's S1-S4 already established, not
+a new decision). Sequence: service → name given → "de fapt vreau vopsit".
+Passed on the first run: service changed, name preserved, `awaiting_field`
+recomputed to the same value it already held (`"email"` — genuinely
+unchanged, not merely un-reset), zero GPT calls.
+
+**S7** (email corrected before confirmation) — investigated before writing
+the real test, per this task's general caution and the S8-specific
+instruction to verify which code path a message actually takes. A
+throwaway diagnostic (`sample_client`, full field-by-field sequence ending
+in `"ion@exempu.ro"` then `"scuze, ion@exemplu.ro"`, deleted before this
+session ended) showed `booking_state["email"]` updates correctly to the
+corrected address, but the bot's reply is just the next field's ordinary
+re-ask — no `EMAIL_CHANGED_MID_FLOW` acknowledgment at all. Traced why:
+`extract_all_fields()`'s email step (`ai_service.py:315-319`) always
+overwrites on a new match (D8), unconditional on phase or `awaiting_field`
+— but the only two sites that ever render `EMAIL_CHANGED_MID_FLOW` are both
+gated on `booking_state.get("phase") == "scheduling"`
+(`chat.py:790-825`'s SC-CONFIRM affirmation branch, `chat.py:905-925`'s
+SC2 branch) — nothing in the `collecting` phase ever compares old vs. new
+email and acknowledges the change. Cross-checked against
+`docs/BACKEND-ROADMAP.md`'s own T0.7 status note — "email correction now
+reachable in the scheduling phase (SC2)" — confirming this was always
+scoped to scheduling only, and no later session (T0.6d, T0.6e, T0.6f,
+T0.10) closed the collecting-phase gap. Wrote the real test to the table's
+exact specification anyway
+(`tests/harness/test_s7_email_corrected_before_confirmation.py`), ran it,
+confirmed the identical failure formally (not just via the diagnostic),
+then deleted the file rather than commit it as a new known-red test — same
+handling S2 and S3 got in Sessions 25/26, per this task's explicit
+instruction to repeat that judgment call.
+
+Did not: write S8, S9, or S10 — stopped per the task's own "IF ANY OF
+S5-S9 ALSO FAILS: stop and report before writing the rest" instruction,
+which is unqualified by scenario (unlike T2.5's S3-vs-S4 case, where Dobre
+explicitly said the two didn't share a defect and could proceed
+independently — no such go-ahead exists here, so the default stop applies
+to S8/S9/S10 alike, including S10 despite its failure being pre-announced
+and separately scoped). Did not investigate S8's own two-branch nuance (the
+task's own note that an affirmation-carrying email correction takes a
+different path than an email-only message) beyond what tracing S7 already
+revealed about the two scheduling-phase sites — S8 itself was not
+attempted. Did not touch `app/` or fix the S7 defect — a separate task
+with its own approval, per this task's own instruction. Did not modify
+`tests/conftest.py` or any existing test file.
+
+Broke and fixed: the S5 wording mismatch above — caught and fixed within
+this session, in the test file, before it was considered done; never an
+`app/` change.
+
+Verified, per the task's own list: `pytest -q` (SQLite, full suite) → `2
+failed, 522 passed, 3 skipped, 0 xfailed` (520 + 2 — S5 and S6 are the only
+new tests; both known-red failures byte-identical to Session 27's).
+`FLOWZY_TEST_DB_BACKEND=postgres pytest tests/harness -q` (container
+`flowzy-pg` already running) → `7 passed` (proof + S1 + S2 + S3 + S4 + S5 +
+S6). `git status --short` confirms only the two new test files were added
+this session — no `app/` change, no existing test modified.
+
+Updated `docs/BACKEND-STATE.md` (this entry; one new Finding for S7; Task
+status — added T3a, updated T3's own row; Current position; baseline moved
+to 522; "Blocked on" naming S7's open defect). No entry needed in
+`docs/BACKEND-DECISIONS.md` this session — no judgment call arose that the
+table didn't already dictate or that prior T2 sessions hadn't already
+established as convention (reusing `ai_service.py`'s private helpers to
+compute expected wording; substituting a fixture-appropriate service name
+for the table's illustrative example while preserving the scenario's
+structure). Said so explicitly rather than inventing a D33 for its own
+sake, per the task's own "if none, say so" instruction.
+
+Open questions: whether S7's fix belongs in the same task as a future S8
+fix (both are email-correction gaps in adjacent phases) or should stay
+separate, mirroring how S2/S3's distinct-but-adjacent defects were kept as
+one T2.5 task; whether S8's own two-branch nuance (an affirmation carrying
+a corrected email vs. an email-only message at the confirmation screen)
+hides a second defect beyond S7's — not checked this session, flagged for
+whoever picks up S7's fix or attempts S8 next; whether S9 and S10 (S10
+especially, the pre-announced known defect) should be written and confirmed
+now in a lower-stakes follow-up even while S7 stays blocked, since neither
+touches email correction at all.
+
+### Session 29 — 2026-08-20 — T3a (continued — S9 done, S10 confirmed known defect)
+
+Did: took Dobre's direction as settled — S7 and S8 get fixed together in
+their own task, not recorded as known-red, their tests written after;
+implement S9 and S10 independently, since neither touches email correction.
+
+**S9** ("nu" at `FINAL_CONFIRMATION`, `chat.py:743-785`'s standalone
+scheduling-negation short-circuit). Noted before writing the test that S9's
+own "Testul verifică" list, unlike S5-S8, never names an exact message to
+assert — it's entirely state/side-effect based — so unlike S5-S8 this test
+does not pin exact wording; said so in the test's own docstring rather than
+inventing a wording assertion the table doesn't ask for. Built a full
+booking through `FINAL_CONFIRMATION` (`sample_client`, one available day),
+then sent `"nu"`. Passed on the first run: zero `Appointment` rows, zero
+calendar events, zero emails, `booking_state["time"]` cleared,
+`booking_state["phase"]` back to `collecting`, zero GPT calls. For "'nu'
+does not resolve to a date" (T0.7 Defect 2's own regression, the task's
+explicit ask), asserted it two ways: behaviourally
+(`booking_state["day"]` survives the "nu" turn completely untouched — the
+originally-picked day, not corrupted or reset) and directly
+(`_resolve_relative_date("nu", date.today()) is None`, the same property
+`test_t07_defects.py`'s own existing unit test already pins, reused here
+rather than trusted implicitly). Traced *why* the behavioural check can
+never fail today even independent of the dateparser guard, for the report:
+`extract_all_fields()` is never called at all once phase is `scheduling`
+(its own `if phase == "collecting":` gate), and the negation
+short-circuit's own day-re-matching sub-block
+(`chat.py:752-763`) is itself gated on `len(request.message.split()) > 1`
+— a bare one-word `"nu"` skips it entirely. Both defences are real and
+independent; the direct `_resolve_relative_date` check is what would still
+catch a regression if either one were later weakened alone.
+
+**S10** (KNOWN DEFECT, written to spec anyway per the task's explicit
+instruction). Investigated the mechanics with a throwaway diagnostic before
+writing the real test (deleted before this session ended) — needed to know
+exactly how many GPT calls the current code makes and in what order, since
+`openai_fake` requires an exact script and raises loudly on any overrun.
+Confirmed: message `"vreau ceva pentru curatare"` (no literal service name)
+legitimately reaches GPT once in idle phase — a genuine D5 exception (a
+"novel" turn, not a violation) — and the reply is stored as chat history
+text only, never parsed into `booking_state`. On `"da"`: phase is still
+`idle` (nothing transitioned it), so `extract_all_fields()` is never
+reached; `is_booking_intent`/`find_service_in_message` both come back
+negative for `"da"` alone; the message falls through to a **second** GPT
+call. Wrote the real test
+(`tests/harness/test_s10_recommended_service_accepted.py`) scripting only
+ONE reply (matching the table's required *fixed* behaviour — zero further
+GPT calls once "da" is resolved in Python) specifically so a second GPT
+call would surface loudly rather than silently: it did — `AIService.chat()`
+caught `OpenAIScriptExhausted` internally and returned
+`OPENAI_GENERIC_ERROR` ("Eroare tehnică...") to the customer, and
+`assert state["service"] == "Detartraj"` failed cleanly
+(`None == 'Detartraj'`). Confirmed the exact defect the task described,
+formally, not just by reasoning from the diagnostic. Deleted the test file
+rather than commit it, per the task's explicit instruction — did **not**
+add the table's approved new wording (`UNIVERSAL`-style key for "Am notat:
+{service}. Cum vă numiți?") to `app/messages.py`, since it belongs with the
+eventual fix, not this test.
+
+Did not: write S7 or S8 — both stay blocked on Dobre's already-made
+fix-first decision, per this session's own instruction. Did not touch
+`app/` or fix S10's defect — a separate future task. Did not modify
+`tests/conftest.py` or any existing test file.
+
+Broke and fixed: none.
+
+Verified, per the task's own list: `pytest -q` (SQLite, full suite) → `2
+failed, 523 passed, 3 skipped, 0 xfailed` (522 + 1 — S9 is the only new
+test this session keeps; both known-red failures byte-identical to Session
+28's). `FLOWZY_TEST_DB_BACKEND=postgres pytest tests/harness -q` (container
+`flowzy-pg` already running) → `8 passed` (proof + S1-S6 + S9). `git status
+--short` confirms only `tests/harness/test_s9_no_at_confirmation.py` was
+added this session — no `app/` change, no existing test modified, no S7/S10
+file left behind.
+
+Updated `docs/BACKEND-STATE.md` (this entry; S7's Finding annotated with
+Dobre's fix-together decision; one new Finding for S10 confirming the known
+defect end-to-end; Task status T3a row; Current position; baseline moved to
+523; "Blocked on" narrowed to name both remaining open items). No entry
+added to `docs/BACKEND-DECISIONS.md` this session — same as Session 28, no
+judgment call arose beyond established convention (S9's own choice not to
+assert wording came directly from the table's own bullet list, not an
+independent decision; S10's GPT-scripting approach — one reply, expecting
+zero more — is a direct, mechanical translation of the table's own "botul
+nu reîntreabă serviciul" requirement into the harness's existing
+script-exhaustion behaviour, not a new pattern).
+
+Open questions: whether S10's eventual fix belongs in its own task or
+alongside a broader "resolve an affirmation against the bot's last
+GPT-driven suggestion" mechanism (the same class of problem `T0.6e`'s
+`pending_disambiguation` state solved for Python-driven service
+disambiguation, but this is a GPT-driven suggestion instead — no state
+today captures what GPT last proposed); whether T3a should be marked done
+once S7/S8/S10 all have their own tracked fix-tasks (S9 was the last
+plainly-independent scenario in Grupa 2), or whether it stays open until
+all six of S5-S10 have a real, committed test.
+
+### Session 30 — 2026-08-20 — T3a.5 (fix the three defects T3a exposed)
+
+Did: verified both Findings' citations before touching anything, per the
+task's explicit instruction not to re-diagnose. `ai_service.py:315-319`
+(Defect 1's email-overwrite step) — unchanged. `chat.py:790-825`/`:905-925`
+(the two existing `EMAIL_CHANGED_MID_FLOW` sites, Defect 2) — unchanged.
+
+**Defect 2 (S8) investigated first, before any code change, exactly as
+the task required.** Built a throwaway diagnostic (deleted before this
+session ended) driving a full booking to `FINAL_CONFIRMATION`, then sent
+S8's own literal table message, `"stai, emailul e
+ion.corect@exemplu.ro"`. Checked `_is_simple_affirmation()` against it
+directly: `False` — "stai" is not in `_AFFIRMATION_FIRST_WORDS`. This
+means the message never reaches SC-CONFIRM's affirmation branch at all
+(the one Session 12's original Finding and T0.6d's fix were about) — it
+takes SC2's own, independent path instead, which already has its own
+T0.7-era email-correction check (`chat.py:915-921`). The diagnostic
+confirmed it: acknowledgment shown, confirmation re-displayed with the new
+email, `appointment_created` stayed falsy, zero GPT calls — already
+correct. For completeness, also tested the *other* shape T0.6d's own check
+was actually built for — an affirmation that also carries a corrected
+email (`"da, corect e ion.corect@exemplu.ro"`, 4 words, first word "da" —
+`_is_simple_affirmation()` returns `True` for this one) — also already
+correct: T0.6d's check at `chat.py:795-814` catches it, re-shows the
+confirmation, does not book under the old address. **Conclusion: no code
+change needed for Defect 2.** S8's own test was written anyway, per the
+task's "they are the proof" instruction, and passes against unchanged
+code.
+
+**Defect 1 (S7) fixed.** Computed `_email_changed_mid_collecting_ack` once,
+immediately after `extract_all_fields()`'s results are merged into
+`booking_state` (reusing the existing `_old_email_before_extract`
+variable, comparing it to the post-merge value) — set only when an
+already-set email was just replaced by a different one, matching D8's own
+overwrite semantics. Prepended it at the two `_cls_field_prompt()`-based
+return sites (FRESH_INTENT, PLAIN_ANSWER) — "prepend to whatever the turn
+was already going to say, don't replace it, don't add a turn," exactly as
+the task specified. Deliberately did **not** prepend it at every other
+collecting-phase return site (day-change ack, service-change ack, invalid-
+email, name-rejection, ambiguous-service, etc.) — those are reactions to a
+*different* signal in the same message; S7's own scenario, and the
+overwhelmingly common real case, is a plain "here's my corrected email"
+turn, which is exactly what FRESH_INTENT/PLAIN_ANSWER render. Caught a
+real hazard before it shipped, not after: initializing
+`_email_changed_mid_collecting_ack` only inside `if phase == "collecting":`
+(where the actual computation naturally sits) would leave it unbound
+whenever a *scheduling*-phase turn reaches the classifier block via SC2's
+own "SKIP" fallthrough (the sub-case where a mid-turn time update resets
+`booking_state["phase"]` back to `"collecting"` while the function's own
+local `phase` variable, captured at the top of the request, still says
+`"scheduling"`) — `UnboundLocalError` waiting to happen. Fixed by
+initializing it unconditionally next to `_fresh_booking_start` instead,
+the one place in the function already proven to run on every professional-
+client request regardless of phase.
+
+**Defect 3 (S10) fixed, reusing `pending_disambiguation` (T0.6e) per the
+task's explicit instruction — not a new mechanism.** Two parts:
+
+1. *Recording.* After the idle-phase GPT call, if `booking_state.get("phase")
+   == "idle"` and the client has configured services, the bot's own reply
+   is scanned for service names. Tried `find_service_candidates()` first
+   (the function the existing customer-message ambiguity flow already
+   uses) and found it wrong for this direction: its pass 1 returns on the
+   *first* exact substring match by design (correct for a customer's own
+   message — naming two services by their real full names in one utterance
+   is rare, so one hit is unambiguous by construction) — but a GPT
+   recommendation naturally hedges ("either X or Y") and can legitimately
+   name two services exactly. Verified this directly: scripting a
+   two-service GPT reply and calling `find_service_candidates()` on it
+   returned only the first, longer-sorted match, silently dropping the
+   second. Wrote a new, small function instead —
+   `find_recommended_services()` (`ai_service.py`) — collecting every exact
+   match rather than stopping at the first, guarding against a shorter
+   service name being double-counted when it is itself a substring of an
+   already-found longer one (e.g. "Detartraj" inside "Detartraj
+   ultrasonic"). Capped recording at 1-2 candidates — a reply naming 3+
+   services reads as a general listing (echoing the knowledge base), not a
+   specific recommendation, and recording it would risk an unrelated later
+   "da" being misread as accepting one; re-set (to the fresh result, or to
+   `None`) on *every* idle-phase GPT turn, not only when candidates are
+   found, so a stale recommendation from an earlier, unrelated reply can
+   never linger into a later, unrelated affirmation.
+2. *Resolution.* Added a check at the very top of the idle-phase turn
+   handling, before the existing intent-detection logic: if
+   `pending_disambiguation` is set and the message is a simple affirmation,
+   resolve it — 1 candidate accepts the service, resets `booking_state`
+   fresh (mirroring the existing idle→collecting transition), computes
+   `awaiting_field` via the same elif-chain every other transition in this
+   file uses (not hardcoded, though verified below it can only ever land on
+   `"name"` here), and renders the new `SERVICE_RECOMMENDED_ACCEPTED`
+   wording. 2+ candidates transitions to `collecting` with `service` still
+   unset, keeps `pending_disambiguation`, and renders the existing
+   `AMBIGUOUS_SERVICE` wording (Dobre's own decision: ask, don't pick, no
+   new text) — the *follow-up* turn, once phase is `collecting`, is then
+   handled entirely by the pre-existing collecting-phase
+   `pending_disambiguation` block (`chat.py`, T0.6e) with zero new code;
+   verified this directly, not assumed — a scripted two-candidate
+   recommendation, then `"da"`, then a follow-up naming one of the two,
+   correctly resolved. A non-affirmation reply while a recommendation is
+   pending clears it and falls through unchanged to the ordinary
+   intent-detection checks — a message naming the service directly already
+   works today without needing this mechanism.
+
+**The name-already-known question, checked as the task required, not
+assumed.** Verified structurally, not just for the test cases run: this
+resolution path only ever fires from *inside* `if phase == "idle":`, and
+the very first thing it does on the single-candidate branch is
+`booking_state = dict(DEFAULT_BOOKING_STATE)` — the identical reset every
+other idle→collecting transition in this file already performs. Since
+`booking_state` is rebuilt from the default template on every single
+firing, `name`/`email`/`day`/`time` are unconditionally `None` at the
+moment `awaiting_field` is computed — "name" is not merely the common
+case, it is the *only* value the elif-chain can produce here, by
+construction. The approved wording's own hardcoding of "Cum vă numiți?" as
+the follow-up is therefore correct as given; no fallback branch was added
+for the (structurally unreachable) alternative, per this codebase's own
+stated preference against handling cases that cannot occur.
+
+**Tests.** Wrote `tests/harness/test_s7_email_corrected_before_confirmation.py`
+(re-written from Session 28's deleted version — same scenario, now
+passing), `test_s8_email_corrected_after_confirmation.py` (new — asserts
+the acknowledgment, the re-displayed confirmation with the new email, and
+that confirming afterward books and emails the *corrected* address, not
+the original one), `test_s10_recommended_service_accepted.py` (re-written
+from Session 29's deleted version — asserts the exact approved wording,
+`booking_state["service"]`, and that the GPT call count does not increase
+on the "da" turn specifically, not just that it stays low overall), and
+`test_s10b_recommended_service_multi_candidate.py` (new, not itself in the
+table — covers Dobre's multi-candidate decision explicitly, including the
+follow-up turn). All four passed on the first formal run after the fixes;
+the two-candidate GPT-reply-parsing gap (`find_service_candidates()`
+dropping the second match) was caught and fixed via a throwaway diagnostic
+*before* any of the four tests were written, not discovered by a failing
+test afterward.
+
+**D5, verified by hand as the task required.** Traced all 8 turns of
+`TestD5ZeroGptCallsPreserved` against both code changes (Defect 2 needed
+none):
+- *Defect 1's ack* only ever fires when `_old_email_before_extract is not
+  None` — i.e. an email was already set and is now being replaced. Turn 4
+  ("ion.gresit@test.ro") is the *first* time email is given in this test's
+  own script — `_old_email_before_extract` is `None` there, so the
+  condition is `False` regardless of anything else. Turn 7 (the mid-
+  scheduling correction, "am gresit, e ion.corect@test.ro") happens while
+  `booking_state["phase"] == "scheduling"` — `extract_all_fields()` is
+  never called in that phase at all (its own `if phase == "collecting":`
+  gate), so my new code, which lives entirely inside that same gated
+  branch, never runs either; that turn's correction is still handled by
+  SC2's own pre-existing, untouched check. No other turn in this test ever
+  contains an email that differs from an already-set one.
+- *Defect 3's resolution* only ever activates when `phase == "idle"` at
+  the top of a turn *and* `booking_state.get("pending_disambiguation")` is
+  truthy. Turn 1 ("vreau o programare") is the only idle-phase turn in this
+  test's script — a brand-new session's `booking_state` starts at
+  `DEFAULT_BOOKING_STATE`, so `pending_disambiguation` is `None` there,
+  and the new `if _idle_pending_rec and ...` block is skipped outright.
+  Turn 1's own explicit-intent detection (the literal keyword
+  "programare") also means GPT is never called that turn either, so the
+  new *recording* half of Defect 3's fix (which only runs after an actual
+  idle-phase GPT call) never executes in this test at all — turns 2-8 all
+  run with `phase` already `"collecting"`/`"scheduling"`, where the new
+  idle-only code cannot be reached by construction.
+No turn newly short-circuits or newly escalates to GPT. Ran the test to
+confirm: still passes, part of the 382-test targeted regression run below.
+
+Did not: restructure `chat.py` — Defect 1 is two `if`-prepends plus one
+unconditional initialization; Defect 3 is one new check at the top of the
+existing idle-phase block plus one new post-GPT-call block, both additive,
+neither reorders or removes any existing branch. Did not change D20's own
+classification order or escalation boundary — the classifier block itself
+(`chat.py`'s collecting/scheduling turn classifier) is untouched; Defect
+3's new resolution runs entirely in the idle phase, before that block is
+ever reached, and its follow-up turn (once phase is `collecting`) is
+handled by that block's own pre-existing, unmodified
+`pending_disambiguation` branch. Did not edit any `clients/*/config.json`.
+Did not touch either of the two known-red baseline failures.
+
+Broke and fixed: the `find_service_candidates()` two-candidate gap above —
+caught by a diagnostic and fixed with the new `find_recommended_services()`
+helper within this same session, before any of the four real tests were
+written, not a regression introduced and left.
+
+Verified, per the task's own list: targeted regression (`test_bug_fixes.py`,
+`test_collected_hint.py`, `test_messages.py`, `test_t07_defects.py`,
+`test_t06d_day_outcomes_and_wording.py`, `test_t06e_defects.py`,
+`test_t06f_defects.py`, `test_t10_classification.py`, `tests/harness` — run
+twice, once after Defect 1's fix and once after Defect 3's) → `382 passed`
+both times. `pytest -q` (SQLite, full suite) → `2 failed, 527 passed, 3
+skipped, 0 xfailed` (523 + 4 — S7, S8, S10, S10-multi are the only new
+tests; both known-red failures byte-identical to Session 29's, confirmed
+by diffing the actual error text). `FLOWZY_TEST_DB_BACKEND=postgres pytest
+tests/harness -q` (container `flowzy-pg` already running) → `12 passed`
+(proof + S1-S10 + S10-multi). `git status --short` confirms only
+`app/messages.py`, `app/routers/chat.py`, `app/services/ai_service.py`,
+and the new/re-written test files changed — no client config, no
+`tests/conftest.py`.
+
+Updated `docs/BACKEND-STATE.md` (this entry; both remaining T3a Findings
+marked FIXED with pointers here; Task status — T3a moved to done, T3a.5
+added; Current position; baseline moved to 527; "Blocked on" cleared for
+this task family) and `docs/BACKEND-DECISIONS.md` (D33: both fixes, why S8
+needed none, why `pending_disambiguation` was reused rather than a new
+mechanism, the multi-candidate decision and its reasoning, the approved
+wording's arrival, the name-already-known structural proof, a
+"Revisit if").
+
+Open questions: whether `find_recommended_services()`'s 1-2 candidate cap
+is the right bound long-term, or whether a client with many closely-named
+services could produce a GPT recommendation mentioning exactly 2 for
+unrelated reasons (a false ambiguous-service prompt) — not observed in any
+client config today, flagged for whoever next touches this path; whether
+the same "resolve an affirmation against the bot's last suggestion"
+mechanism should extend to other GPT-driven suggestions beyond service
+recommendation (e.g. a day or time GPT might mention in idle-phase general
+chat) — out of scope for T3a.5, which only had S10's specific defect to
+fix.

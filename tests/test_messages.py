@@ -75,8 +75,14 @@ class TestT06cByteIdenticalRewire:
 
     @pytest.mark.unit
     def test_service_change_ack(self):
+        # T2.5 (D32): the RO variant's trailing "Cum te cheamă?" is replaced
+        # with the newly-approved UNIVERSAL_NAME_ASK phrase ("Cum vă
+        # numiți?") — one of T0.6c's original 5 "Cum te cheamă?" sites,
+        # reachable and therefore in scope for T2.5's "route the reachable
+        # ones through the new key" instruction. The EN variant already
+        # matched the approved wording and is unchanged.
         svc = "albire profesionala"
-        assert get_message("SERVICE_CHANGE_ACK_NAME", "ro").format(service=svc) == f"Schimbăm la {svc}! Cum te cheamă?"
+        assert get_message("SERVICE_CHANGE_ACK_NAME", "ro").format(service=svc) == f"Schimbăm la {svc}! Cum vă numiți?"
         assert get_message("SERVICE_CHANGE_ACK_NAME", "en").format(service=svc) == f"Switching to {svc}! What's your name?"
         assert get_message("SERVICE_CHANGE_ACK_EMAIL", "ro").format(service=svc) == f"Schimbăm la {svc}! Care este email-ul tău?"
         assert get_message("SERVICE_CHANGE_ACK_DAY", "ro").format(service=svc) == f"Schimbăm la {svc}! Ce zi preferi?"

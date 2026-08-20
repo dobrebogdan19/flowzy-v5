@@ -19,8 +19,11 @@ it catalogued were unified this session. In particular:
     DAY_NOT_UNDERSTOOD/DAY_BEYOND_WINDOW outcomes' first real call site
     (app/services/ai_service.py::resolve_day_outcome() +
     build_day_outcome_message(), wired in app/routers/chat.py). The
-    "Cum te cheamă?" literals (Universal name re-ask) still have no
-    approved equivalent and remain untouched — see BACKEND-STATE.md.
+    "Cum te cheamă?" literals (Universal name re-ask) had no approved
+    equivalent until T2.5 (D32), which added UNIVERSAL_NAME_ASK and
+    rewired the two reachable sites (chat.py's Universal name re-ask,
+    SERVICE_CHANGE_ACK_NAME's own RO text). Two sites remain deliberately
+    untouched — see the note below and BACKEND-STATE.md's T2.5 log entry.
   - A handful of sites are unreachable dead code (downstream of a GPT
     call that structurally cannot happen while phase is
     collecting/scheduling — see Session 7 and Session 9's Findings) and
@@ -113,10 +116,14 @@ MESSAGES: Dict[str, Dict[str, str]] = {
     },
 
     # ── Booking flow: service-change mid-flow acknowledgment. No approved
-    #    equivalent — the wording table never covered this scenario. ──
+    #    equivalent — the wording table never covered this scenario. Its RO
+    #    "name" variant is the exception: T2.5 (D32) replaced its trailing
+    #    "Cum te cheamă?" with the newly-approved UNIVERSAL_NAME_ASK phrase
+    #    (one of T0.6c's original 5 "Cum te cheamă?" sites) — the EN
+    #    variant already matched and needed no change. ──
 
     "SERVICE_CHANGE_ACK_NAME": {
-        "ro": "Schimbăm la {service}! Cum te cheamă?",
+        "ro": "Schimbăm la {service}! Cum vă numiți?",
         "en": "Switching to {service}! What's your name?",
     },
     "SERVICE_CHANGE_ACK_EMAIL": {
@@ -292,6 +299,29 @@ MESSAGES: Dict[str, Dict[str, str]] = {
     "NAME_REQUIRED_EXPLANATION": {
         "ro": "Am nevoie de numele dumneavoastră complet pentru programare. Îl puteți scrie?",
         "en": "I need your full name for the booking. Could you write it?",
+    },
+
+    # ── T2.5 (D32): approved replacement for the "Universal name re-ask"
+    #    hardcoded literal ("Cum te cheamă?") — an open gap since T0.6d.
+    #    Live via chat.py's Universal name re-ask short-circuit and
+    #    SERVICE_CHANGE_ACK_NAME's own RO text. ──
+
+    "UNIVERSAL_NAME_ASK": {
+        "ro": "Cum vă numiți?",
+        "en": "What's your name?",
+    },
+
+    # ── T3a.5 (D33): approved wording for accepting a GPT-recommended
+    #    service on "da" (S10). Hardcodes the name step as the follow-up -
+    #    verified true by construction, not assumed: this only ever renders
+    #    right after booking_state is reset to DEFAULT_BOOKING_STATE (the
+    #    same idle->collecting transition every other entry point uses), so
+    #    name/email/day/time are always None at this point. Live via
+    #    chat.py's idle-phase pending_disambiguation resolution. ──
+
+    "SERVICE_RECOMMENDED_ACCEPTED": {
+        "ro": "Am notat: {service}. Cum vă numiți?",
+        "en": "Noted: {service}. What's your name?",
     },
 }
 

@@ -944,6 +944,245 @@ replacement.
 
 ---
 
+## D32 — T2.5: both name-handling defects fixed by extending existing mechanisms, not replacing them
+
+**Decided.** Two independent fixes, both additive/in-place per the task's
+own constraint (no `chat.py` restructuring — that stays T1.5's, still
+gated behind T1's scenario suites):
+
+1. **`extract_all_fields()`'s composite-mode name guard** (`ai_service.py`,
+   NAME section) no longer skips name extraction outright whenever
+   email/day/time are also found alongside `awaiting_field == "name"`.
+   It now runs the same composite-stripping pipeline that already existed
+   for email and service, extended to also strip (a) day/date vocabulary —
+   weekday names, month names, relative-date phrases, RO+EN, built from the
+   same `USER_INPUT_TO_WEEKDAY`/`ALL_MONTH_NAMES`/`_RELATIVE_DATE_PHRASES`
+   constants the day-matcher itself already uses — and (b) the time
+   expression itself, via `_extract_time()`'s own three matching patterns.
+   The existing post-strip validation (length, digit, `?`/`,`, affirmation,
+   noise-word, booking-intent, known-service-name, word-count checks) is
+   unchanged and is what now catches anything the stripping missed.
+2. **`chat.py`'s Universal name re-ask** (`chat.py:1242-1266`) gained one
+   more condition: `and not (is_professional and _fresh_booking_start)`.
+
+**Why the guard was stripped-not-deleted, and what it still protects.**
+The task's own instruction was to find out what the guard defended against
+before touching it. No pinned test exercises its specific branch (checked
+directly — every `STATE_AWAITING_NAME`-based test in `test_bug_fixes.py`
+sends a message with no email/day/time; the one test that looks adjacent,
+`test_email_in_message_blocks_name_extraction`, uses `awaiting_field=None`
+and is rejected by the *email-stripping-leaves-nothing* path, not this
+guard). Reasoned from first principles, then confirmed by hand: of the
+three fields the guard used to trigger on, only "day" had a real leak —
+email is unconditionally regex-stripped from the candidate before
+validation regardless of this guard; a leaked time expression always
+carries a digit, and the digit check three lines later already rejects
+anything containing one. A bare weekday or relative-date word ("marți",
+"mâine") carries no digit and was not on the noise-word list, so a message
+like "sunt Ion Popescu, marți" would, with the guard simply deleted, have
+produced "Ion Popescu marți" as the accepted name — genuine garbage. That
+is the guard's real job, and it is preserved: date vocabulary is stripped
+before validation now, instead of the whole extraction being abandoned.
+T0.10's own nearby "reverted spurious composite name extraction" comment
+(`chat.py:1394-1400`) independently confirms the general shape of this
+risk — its own fix covers a narrower case (question + service dragging in
+garbage text) and explicitly says a genuine name-plus-service turn with no
+question should be untouched, consistent with treating "leaked date
+vocabulary" as a strippable contaminant rather than a reason to refuse
+extraction altogether.
+
+**Why `_fresh_booking_start` was reused, not a new flag.** It already
+exists, is already computed at exactly the turn this defect needs to
+detect (the same-turn `idle -> collecting` transition,
+`chat.py:205`/`chat.py:244`), and is already consulted downstream by the
+classifier block for precisely this purpose. Inventing a second flag for
+the same fact would create two sources of truth for "is this the turn that
+just started the booking" with no guarantee they'd stay in sync. The one
+real hazard — `_fresh_booking_start` is only ever assigned inside
+`if is_professional:`, so an unconditional reference would raise
+`UnboundLocalError` for a Starter-plan client — was caught before writing
+the fix (not after, by a failing test) by reading the assignment's own
+nesting, and handled with the exact short-circuit-guard pattern the
+adjacent, pre-existing `is_question_signal` check on the line above already
+uses (`is_professional and X`, never bare `X`).
+
+**The approved wording's arrival.** Dobre supplied it in this session's own
+task prompt: RO "Cum vă numiți?", EN "What's your name?" — closing a gap
+open since T0.6d (`app/messages.py`'s own module docstring, and
+BACKEND-STATE.md's Session 14 notes, both said this literal had "no
+approved equivalent"). Added as `UNIVERSAL_NAME_ASK`. Routed through it:
+the Universal name re-ask itself, and `SERVICE_CHANGE_ACK_NAME`'s own RO
+text (one of T0.6c's original 5 "Cum te cheamă?" sites, confirmed
+reachable, not one of the two the task named as unreachable) — its EN
+variant already matched and was untouched. Left alone, per the task's own
+"say which they are" instruction: two dict literals at `chat.py:1695` and
+`chat.py:1796`, both strictly downstream of `ai_service.chat()`'s own call
+site (`chat.py:1627`) and unreachable for a Professional client in
+`collecting`/`scheduling` phase — every branch of the T0.10 classifier
+block that runs first (`chat.py:1316-1581`) returns early, including its
+one GPT-calling branch. T1.5 owns deciding whether to delete these
+outright or convert them during its own restructuring.
+
+**Rejected.** Deleting the composite-mode guard outright — would let the
+demonstrated day-name-leak scenario ("sunt Ion Popescu, marți" →
+"Ion Popescu marți") through as an accepted name; the task explicitly
+forbade this. A brand-new `_started_this_turn`-style flag for Defect 2 —
+`_fresh_booking_start` already is that flag; a second one duplicates state
+with no sync guarantee. Rewiring the two unreachable `chat.py` dict
+literals now — would be exactly the piecemeal `chat.py` editing T1.5 exists
+to replace with one canonical path; cheaper to decide once, during that
+restructuring, than twice.
+
+**Consequence.** `tests/test_messages.py::test_service_change_ack` — a
+pre-existing pinned test asserting `SERVICE_CHANGE_ACK_NAME`'s old RO text
+— was updated, argued in writing (this entry, plus an inline comment naming
+T2.5) per BACKEND.md §4/D6, not silently adjusted. No other existing test
+changed; a targeted 374-test regression run (every file touching
+`extract_all_fields()`, `generate_booking_message()`, or the booking
+short-circuits) came back clean both before and after the second
+(time-expression) stripping addition.
+
+**Revisit if.** A composite message combines a name with a *bare day
+number* and no weekday/month word (e.g. "Ion Popescu, pe 25") — not covered
+by either Finding or S2's own table example; falls back to re-asking the
+name today rather than losing data, a narrower gap than the one this task
+fixed, left open deliberately rather than expanding scope. Also revisit
+when T1.5's restructuring reaches the two unreachable `chat.py` sites —
+this decision's own position (leave them, they're dead code) should be
+re-examined against whatever canonical dispatch shape T1.5 lands on, not
+assumed to still apply unchanged.
+
+---
+
+## D33 — T3a.5: collecting-phase email-ack and GPT-recommendation resolution, both extending existing mechanisms
+
+**Decided.** Two fixes, plus one investigation that concluded no fix was
+needed, all additive/in-place per the task's own constraint (no `chat.py`
+restructuring — T1.5's, still gated behind T1):
+
+1. **S8 (Defect 2) needed no code change.** Investigated before touching
+   anything, per the task's explicit instruction. S8's own literal table
+   message (`"stai, emailul e ion.corect@exemplu.ro"`) is not a simple
+   affirmation (`_is_simple_affirmation()` requires the first word to be an
+   affirmation word; "stai" isn't one), so it never reaches SC-CONFIRM's
+   affirmation branch — the site Session 12's original Finding and T0.6d's
+   fix were about. It takes SC2's own, independent path, which already has
+   its own T0.7-era email-correction check. Verified directly, both for
+   S8's own shape and for the *other* shape (an affirmation that also
+   carries a corrected email, e.g. `"da, corect e ion.corect@exemplu.ro"`)
+   — both already work correctly.
+2. **S7 (Defect 1):** `chat.py`'s two `_cls_field_prompt()`-based return
+   sites (FRESH_INTENT, PLAIN_ANSWER) now prepend `EMAIL_CHANGED_MID_FLOW`
+   when the just-completed extraction merge replaced an already-set email
+   with a different one. Computed once, right after the merge, reusing the
+   existing `_old_email_before_extract` variable; the ack itself is
+   initialized unconditionally next to `_fresh_booking_start` (not inside
+   `if phase == "collecting":`, where the actual computation lives) to
+   avoid an `UnboundLocalError` on SC2's own "SKIP" fallthrough path, where
+   a scheduling-phase turn can reset `booking_state["phase"]` to
+   `"collecting"` mid-turn while the function's own local `phase` variable
+   still says `"scheduling"`.
+3. **S10 (Defect 3):** `pending_disambiguation` (T0.6e) reused, not a new
+   field. Recorded from the bot's own idle-phase GPT reply via a new
+   `find_recommended_services()` helper (`ai_service.py`); resolved at the
+   top of the idle-phase turn handling, before the existing intent-detection
+   checks. One candidate → the new, Dobre-approved `SERVICE_RECOMMENDED_ACCEPTED`
+   wording. Two or more → the existing `AMBIGUOUS_SERVICE` wording (Dobre's
+   own decision — ask, don't pick), with the *follow-up* turn resolved
+   entirely by the pre-existing collecting-phase `pending_disambiguation`
+   block, unmodified.
+
+**Why `pending_disambiguation` was reused rather than a new mechanism.**
+The task instructed it directly, and the reasoning holds up under
+inspection: T0.6e's own collecting-phase resolution already solves "a
+following turn replies to a candidate set the bot itself produced" — the
+only thing different about S10 is *what* produced the candidate set (a
+GPT recommendation instead of a customer message matching 2+ services) and
+*when* it needs resolving (idle phase, not collecting/scheduling, since
+the classifier block that houses the existing resolution logic is gated to
+those two phases and S10's trigger happens before either). Reusing the
+field meant the multi-candidate branch needed **zero new resolution code**
+— once the "da" turn transitions to `collecting` with
+`pending_disambiguation` still set, the existing block just picks it up.
+A second field would have needed its own resolution logic duplicating that
+block's own `match_disambiguation_reply()` call, for no benefit.
+
+**Why `find_service_candidates()` was not reused for recording.** Tried it
+first, as the obvious existing tool. Its pass 1 returns on the *first*
+exact substring match — correct for a customer's own message (naming two
+services by their real full names in one utterance to communicate one
+intent is rare, so one hit is unambiguous by construction) but wrong for a
+GPT recommendation, which naturally hedges ("either X or Y") and can
+legitimately name two services exactly in the same reply. Verified this
+directly: a scripted two-service recommendation reply, run through
+`find_service_candidates()`, returned only the first match, silently
+dropping the second. `find_recommended_services()` is a small, separate
+function collecting every exact match instead, guarding against a shorter
+name being double-counted when it is a substring of an already-found
+longer one.
+
+**The multi-candidate decision and its reasoning.** Dobre's own call: ask
+which one, don't pick, no new wording — reusing `AMBIGUOUS_SERVICE`
+exactly as customer-driven ambiguity already renders it, rather than
+writing a GPT-recommendation-specific "which did you mean" text. This
+keeps the two ambiguity sources (customer-typed prefix match, GPT
+recommendation) presenting identically to the customer, and means the
+follow-up turn genuinely is the same code path, not just similarly-shaped.
+Recording is capped at 1-2 candidates — a reply naming 3+ services reads
+as a general listing (e.g. echoing the knowledge base in a broader answer),
+not a specific recommendation, and treating it as one would risk an
+unrelated later "da" being misread as accepting a essentially-random
+service from that list.
+
+**The approved wording's arrival.** Dobre supplied it in this session's
+own task prompt: RO "Am notat: {service}. Cum vă numiți?", EN "Noted:
+{service}. What's your name?" — added as `SERVICE_RECOMMENDED_ACCEPTED`.
+The task asked whether "name" is always the correct next field at this
+point, rather than assuming it. Verified structurally, not just for the
+cases tested: this resolution only ever fires from inside
+`if phase == "idle":`, and its single-candidate branch's first action is
+`booking_state = dict(DEFAULT_BOOKING_STATE)` — the identical reset every
+other idle→collecting transition in this file performs. Since
+`booking_state` is rebuilt from the default template every time this
+fires, name/email/day/time are unconditionally `None` when `awaiting_field`
+is computed — "name" is not the common case, it is the *only* value the
+existing elif-chain can produce here, by construction. No defensive
+fallback branch was added for the alternative, since it cannot occur and
+this codebase's own stated preference is against handling cases that
+can't happen (BACKEND.md §2).
+
+**Rejected.** Writing a second disambiguation-style field for the
+GPT-recommendation case — `pending_disambiguation` already does the job,
+per the task's own instruction and the reasoning above. Reusing
+`find_service_candidates()` for recording, accepting its single-match
+limitation — would have silently misclassified genuine two-service
+recommendations as single-candidate ones, capturing the wrong (or merely
+the first-sorted) service without ever surfacing the ambiguity to the
+customer. Writing new GPT-recommendation-specific wording for the
+multi-candidate ask — Dobre's own decision was explicit: reuse
+`AMBIGUOUS_SERVICE`. Adding a defensive fallback message for the
+"awaiting_field isn't name" case — proven unreachable by construction;
+adding handling for it would be exactly the over-engineering this
+codebase's own conventions warn against.
+
+**Consequence.** No existing test needed updating — Defect 2 required no
+code change, and neither Defect 1 nor Defect 3's changes touch any
+existing pinned behavior (verified: 382-test targeted regression clean
+both before and after, full suite clean at 527 passed).
+
+**Revisit if.** `find_recommended_services()`'s 1-2 candidate cap turns out
+too narrow or too broad for a client with an unusual service catalog (many
+closely-named services, or a knowledge base GPT tends to summarize in a
+way that names exactly 2 services for unrelated reasons) — not observed in
+any of the 8 `clients/` configs today. Also revisit if a future task wants
+the same "resolve an affirmation against the bot's last suggestion"
+mechanism extended beyond service recommendation (e.g. a day/time GPT
+might mention in idle-phase general chat) — `pending_disambiguation` is
+currently scoped to services only, by the shape of both its existing
+(T0.6e) and new (this decision) call sites.
+
+---
+
 ## Template
 
 ```

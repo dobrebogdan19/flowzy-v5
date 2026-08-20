@@ -34,7 +34,7 @@ from app.services import (
 from app.services.session_service import SessionService, get_booking_state, DEFAULT_BOOKING_STATE
 from app.services.ai_service import (
     is_booking_intent, extract_all_fields, _is_abort, _is_simple_affirmation, _extract_time,
-    find_service_in_message, find_service_candidates, _nearest_slot, _is_negation,
+    find_service_in_message, find_service_candidates, find_recommended_services, _nearest_slot, _is_negation,
     generate_booking_message, _is_offtopic_collecting, find_matching_day,
     looks_like_email_typo, is_question_signal, classify_question_topic,
     contains_obscenity, _build_schedule_summary, _format_times, _day_phrase_from_state,
@@ -204,8 +204,86 @@ async def chat(
                 # transition below); the turn classifier must not reclassify it.
                 _fresh_booking_start = False
 
+                # T3a.5 (Defect 1, S7): initialized unconditionally here, not
+                # inside "if phase == 'collecting':" below — SC2's own
+                # "SKIP" fallthrough can reset booking_state["phase"] to
+                # "collecting" mid-turn while the local `phase` variable
+                # here was still "scheduling" when this function started,
+                # which would otherwise leave this name unbound by the time
+                # the classifier block reads it.
+                _email_changed_mid_collecting_ack = None
+
                 # IDLE → detect booking intent
                 if phase == "idle":
+                    # T3a.5 (Defect 3, S10): a reply to the bot's own
+                    # GPT-driven service recommendation (recorded into
+                    # `pending_disambiguation` by the GPT post-processing
+                    # block further down, on whichever earlier turn produced
+                    # it), resolved before the ordinary intent-detection
+                    # checks below — same "the bot itself supplied this
+                    # candidate set, so this is the most confident possible
+                    # plain answer" reasoning T0.6e's own collecting-phase
+                    # resolution already uses (chat.py's pending-disambiguation
+                    # block inside the classifier), reused here rather than a
+                    # second mechanism, per the task's own instruction — just
+                    # triggered by a recommendation instead of a customer-typed
+                    # ambiguous match, and resolved here (idle phase) rather
+                    # than there (that block is gated to collecting/scheduling,
+                    # which this turn hasn't reached yet).
+                    _idle_pending_rec = booking_state.get("pending_disambiguation")
+                    if _idle_pending_rec and _is_simple_affirmation(msg):
+                        booking_state = dict(DEFAULT_BOOKING_STATE)
+                        booking_state["phase"] = "collecting"
+                        _rec_lang = "en" if language == "en" else "ro"
+                        if len(_idle_pending_rec) == 1:
+                            booking_state["service"] = _idle_pending_rec[0]
+                            # Computed, not hardcoded, for the same reason
+                            # every other awaiting_field derivation in this
+                            # file is — but structurally this is always
+                            # "name": booking_state was just reset above, so
+                            # name/email/day/time are always None here. The
+                            # approved wording ("Am notat: {service}. Cum vă
+                            # numiți?") hardcodes name as the follow-up on
+                            # that basis, verified here, not assumed.
+                            if not booking_state.get("name"):        booking_state["awaiting_field"] = "name"
+                            elif not booking_state.get("email"):     booking_state["awaiting_field"] = "email"
+                            elif not booking_state.get("day"):       booking_state["awaiting_field"] = "day"
+                            elif not booking_state.get("time"):      booking_state["awaiting_field"] = "time"
+                            else:                                     booking_state["awaiting_field"] = None
+                            _rec_msg = get_message("SERVICE_RECOMMENDED_ACCEPTED", _rec_lang).format(
+                                service=booking_state["service"]
+                            )
+                        else:
+                            # Dobre's decision: 2+ recommended services and a
+                            # bare "da" — the bot asks which one, it does not
+                            # pick. Existing AMBIGUOUS_SERVICE wording, no new
+                            # text. `pending_disambiguation` stays set; the
+                            # customer's next reply is resolved by the
+                            # existing collecting-phase block (now reachable,
+                            # since phase is "collecting" from here on).
+                            booking_state["pending_disambiguation"] = _idle_pending_rec
+                            booking_state["awaiting_field"] = "service"
+                            _rec_head = ", ".join(_idle_pending_rec[:-1])
+                            _rec_msg = get_message("AMBIGUOUS_SERVICE", _rec_lang).format(
+                                a=_rec_head, b=_idle_pending_rec[-1]
+                            )
+                        phase = "collecting"
+                        _rec_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+                        await session_svc.save_messages(session_id, request.message, _rec_msg, booking_state=_rec_clean)
+                        await usage_svc.increment_messages(client_id)
+                        await client_svc.update_last_activity(client_id)
+                        _diag(f"[GPT-RECOMMEND-RESOLVED] {_idle_pending_rec!r} → {_rec_msg[:80]!r}")
+                        return ChatResponse(success=True, message=_rec_msg, session_id=session_id, bot_name=client.bot_name)
+                    elif _idle_pending_rec:
+                        # Not an affirmation - a stale recommendation from an
+                        # earlier, unrelated turn must not linger and be
+                        # accepted by a later, unrelated "da"-like reply that
+                        # was never about it. Clear it and fall through to
+                        # the ordinary intent-detection checks below - if
+                        # this message names a service directly, they already
+                        # handle it correctly without needing this mechanism.
+                        booking_state["pending_disambiguation"] = None
+
                     _intent = is_booking_intent(msg, language)
                     _diag(f"[INTENT] is_booking_intent({repr(msg[:60])!r}) → {_intent}")
 
@@ -324,6 +402,28 @@ async def chat(
                             booking_state.pop("proposed_time", None)
                         if extracted:
                             logger.info(f"[booking] Extracted: {extracted}")
+
+                        # T3a.5 (Defect 1, S7): a correction (an email already
+                        # set, replaced by a different one this turn) must be
+                        # acknowledged in the collecting phase too — until now
+                        # EMAIL_CHANGED_MID_FLOW only fired once phase reached
+                        # "scheduling" (SC-CONFIRM/SC2). Computed once here,
+                        # right after the merge (overwrites the unconditional
+                        # None set near `_fresh_booking_start` above);
+                        # consumed below by prepending it to whatever the
+                        # turn was already going to say (FRESH_INTENT/
+                        # PLAIN_ANSWER) — never used standalone, never adds a
+                        # turn. The invalid-email-typo short-circuit further
+                        # down reverts booking_state["email"] and returns
+                        # early in the same turn when it fires, so it never
+                        # reaches the sites that consume this.
+                        if (_old_email_before_extract is not None
+                                and booking_state.get("email")
+                                and booking_state.get("email") != _old_email_before_extract):
+                            _ecmf_lang = "en" if language == "en" else "ro"
+                            _email_changed_mid_collecting_ack = get_message(
+                                "EMAIL_CHANGED_MID_FLOW", _ecmf_lang
+                            ).format(email=booking_state["email"]) + " "
 
                         # T0.6f Defect 1: a question naming a weekday/date
                         # ("pai asta e sambata viitoare nu?") is not a day-change
@@ -1249,12 +1349,27 @@ async def chat(
         # is_professional), so their behavior is unchanged; a Professional
         # client's question-signal message now falls through to it instead,
         # preserving D20's own order and escalation boundary exactly.
+        # T2.5 (D32): also must not fire on the SAME turn that just
+        # transitioned idle -> collecting with awaiting_field landing on
+        # "name" immediately (a bare service-name opening message, S3) —
+        # `_fresh_booking_start` already exists for exactly this turn and is
+        # already consulted by the classifier block below
+        # (`chat.py:1442-1452`), which renders the approved wording; this
+        # short-circuit used to win the race and return the old hardcoded
+        # literal first. `_fresh_booking_start` is only ever assigned inside
+        # `if is_professional:` above, so it is read here behind
+        # `is_professional and` — Starter clients (where that variable is
+        # never assigned) short-circuit before it is evaluated, same
+        # defensive pattern already used one line below for
+        # `is_question_signal`.
         if (booking_state.get("phase") == "collecting"
                 and booking_state.get("awaiting_field") == "name"
                 and not extracted.get("name")
                 and not _is_simple_affirmation(msg)
-                and not (is_professional and is_question_signal(msg, language))):
-            _univ_name_ask = "What's your name?" if language == "en" else "Cum te cheamă?"
+                and not (is_professional and is_question_signal(msg, language))
+                and not (is_professional and _fresh_booking_start)):
+            _univ_lang = "en" if language == "en" else "ro"
+            _univ_name_ask = get_message("UNIVERSAL_NAME_ASK", _univ_lang)
             _univ_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
             await session_svc.save_messages(session_id, request.message, _univ_name_ask, booking_state=_univ_clean)
             await usage_svc.increment_messages(client_id)
@@ -1443,6 +1558,8 @@ async def chat(
                 # This message already triggered the booking (idle→collecting, above) —
                 # render the next missing field directly, don't reclassify its own content.
                 _py_msg = _cls_field_prompt()
+                if _email_changed_mid_collecting_ack:
+                    _py_msg = _email_changed_mid_collecting_ack + _py_msg
                 _diag(f"[CLASSIFY] FRESH_INTENT → Python msg, NO GPT: {_py_msg[:80]!r}")
                 if _py_msg:
                     _sc4_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
@@ -1478,6 +1595,8 @@ async def chat(
                 if not _offtopic:
                     # PLAIN_ANSWER — Python renders the next-field prompt directly, zero GPT.
                     _py_msg = _cls_field_prompt()
+                    if _email_changed_mid_collecting_ack:
+                        _py_msg = _email_changed_mid_collecting_ack + _py_msg
                     _diag(f"[CLASSIFY] PLAIN_ANSWER → Python msg, NO GPT: {_py_msg[:80]!r}")
                     if _py_msg:
                         _sc4_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
@@ -1636,6 +1755,31 @@ async def chat(
             _diag(f"[GPT] Contains [PROGRAMARE:]? {'[PROGRAMARE:' in ai_response}")
             parsed_apt = ai_service.parse_appointment(ai_response)
             _diag(f"[GPT] parse_appointment → {parsed_apt}")
+
+            # T3a.5 (Defect 3, S10): idle phase only — this GPT call is
+            # unreachable for a professional client once phase leaves idle
+            # (every collecting/scheduling turn is intercepted earlier by
+            # the classifier block or one of the SC short-circuits; the two
+            # exceptions are the already-documented unreachable dead-code
+            # sites downstream, per T1/T1a's own findings). Reuses
+            # `pending_disambiguation` (T0.6e) rather than a new field — the
+            # next turn's resolution below is the SAME mechanism a
+            # customer-driven ambiguous match already uses, just triggered
+            # by a bot-driven recommendation instead. Re-set every idle-phase
+            # GPT turn (not only when candidates are found) so a stale
+            # recommendation from an earlier, unrelated reply can never
+            # linger and be accepted by a later, unrelated "da". Capped at
+            # 1-2 candidates: a reply naming 3+ services reads as a general
+            # listing (e.g. echoing the knowledge base), not a specific
+            # recommendation, and recording it would make an ordinary "da"
+            # risk being misread as accepting one.
+            if booking_state.get("phase") == "idle" and client.service_durations:
+                _gpt_rec_candidates = find_recommended_services(ai_response, client.service_durations)
+                booking_state["pending_disambiguation"] = (
+                    _gpt_rec_candidates if 1 <= len(_gpt_rec_candidates) <= 2 else None
+                )
+                if booking_state["pending_disambiguation"]:
+                    _diag(f"[GPT-RECOMMEND] recorded candidate(s) from GPT reply: {_gpt_rec_candidates}")
 
             # Mismatch detection — did GPT respond as instructed?
             if _expected_field and _DEBUG:

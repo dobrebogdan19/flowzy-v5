@@ -169,6 +169,37 @@ def find_service_candidates(
     return []
 
 
+def find_recommended_services(text: str, service_durations: Optional[dict]) -> List[str]:
+    """
+    T3a.5 (S10): every service name that appears verbatim (diacritics-
+    insensitive) in a GPT reply - used to detect the bot recommending one
+    or more services, so a following "da" can be resolved in Python without
+    a second GPT call.
+
+    Deliberately NOT find_service_candidates(): that function's pass 1
+    returns on the FIRST exact match, which is the right call for a
+    CUSTOMER's own message (naming two services by their real full names in
+    one utterance is vanishingly rare, so one exact hit is unambiguous by
+    construction) but wrong here - a GPT recommendation naturally hedges
+    ("either X or Y") and may name two or more services by their real,
+    exact names in the same reply. This collects every exact match instead
+    of stopping at the first, longest names first so a shorter service name
+    that is itself a substring of an already-found longer one ("Detartraj"
+    inside "Detartraj ultrasonic") is not double-counted as a second,
+    distinct recommendation.
+    """
+    if not service_durations:
+        return []
+    text_norm = _strip_diacritics(text)
+    services = sorted(service_durations.keys(), key=len, reverse=True)
+    found: List[str] = []
+    for svc in services:
+        svc_norm = _strip_diacritics(svc)
+        if svc_norm in text_norm and not any(svc_norm in _strip_diacritics(f) for f in found):
+            found.append(svc)
+    return found
+
+
 def find_service_in_message(
     message: str,
     service_durations: Optional[dict],
@@ -379,14 +410,33 @@ def extract_all_fields(
         )
         if not _awaiting_name:
             logger.debug(f"[extract] name: skipped — awaiting_field={booking_state.get('awaiting_field')!r} (must be 'name')")
-        elif (
-            ("email" in found or "day" in found or "time" in found or "_rejected_time" in found)
-            and booking_state.get("awaiting_field") == "name"
-        ):
-            logger.debug(f"[extract] name: skipped — other fields found this turn: {[k for k in found]}")
         else:
-            # In composite mode (email/service found same turn), strip known parts before extracting name
-            _composite = "email" in found or "service" in found
+            # T2.5 (D32): this used to be an outright skip whenever
+            # email/day/time were ALSO found this turn while awaiting_field
+            # == "name" — which is every "everything at once" opening
+            # message (S2's whole premise), not an edge case. Kept as
+            # stripping, not deleted: a bare weekday/month/relative-date
+            # word ("marți", "mâine") carries no digit and isn't covered by
+            # the noise-word list below, so without stripping it here it
+            # would leak into the name candidate whenever the message also
+            # names a day — the actual garbage-name risk the old skip
+            # existed to prevent. Email/service were always safe to let
+            # through composite mode (email is regex-stripped below
+            # unconditionally; a leaked time always carries a digit, caught
+            # by the digit check further down) — only "day" ever needed the
+            # skip, and only because nothing stripped the day word itself.
+            _date_words = sorted(
+                set(USER_INPUT_TO_WEEKDAY) | set(ALL_MONTH_NAMES) | set(_RELATIVE_DATE_PHRASES),
+                key=len, reverse=True,
+            )
+            _date_word_re = r'\b(?:' + '|'.join(re.escape(w) for w in _date_words) + r')\b'
+            _has_date_word = bool(re.search(_date_word_re, msg, flags=re.IGNORECASE | re.UNICODE))
+            # In composite mode (email/service/day/time also present this
+            # turn), strip known parts before extracting name.
+            _composite = (
+                "email" in found or "service" in found
+                or "day" in found or "time" in found or _has_date_word
+            )
             if _composite:
                 candidate = msg
                 # Remove email
@@ -395,6 +445,24 @@ def extract_all_fields(
                 _svc_to_strip = found.get("service") or booking_state.get("service") or ""
                 if _svc_to_strip:
                     candidate = re.sub(re.escape(_svc_to_strip), "", candidate, flags=re.IGNORECASE)
+                # Remove day/date vocabulary — weekday names, month names,
+                # relative-date phrases (RO+EN) — so a day mentioned
+                # alongside a name never becomes part of the name candidate.
+                if _has_date_word:
+                    candidate = re.sub(_date_word_re, ' ', candidate, flags=re.IGNORECASE | re.UNICODE)
+                # Remove the time expression itself — same patterns
+                # _extract_time() matches on ("la 10", "ora 9", "10:00",
+                # "9.30"). Without this, a time mentioned alongside a name
+                # leaves its bare digit(s) in the candidate, which the digit
+                # check below would then (correctly, for anything else)
+                # reject the whole candidate for.
+                if "time" in found or "_rejected_time" in found:
+                    for _time_pat in (
+                        r'(?:la\s+ora\s+|ora\s+|la\s+)\d{1,2}(?:[.:]\d{2})?',
+                        r'\b\d{1,2}:\d{2}\b',
+                        r'\b\d{1,2}\.\d{2}\b',
+                    ):
+                        candidate = re.sub(_time_pat, ' ', candidate, flags=re.IGNORECASE)
                 # Strip noise words and common prefixes
                 candidate = re.sub(r'\b(?:bun[aă]|salut|hei|hello|ma\s+cheam[aă]|m[aă]\s+cheam[aă]|sunt|numele\s+meu\s+e(?:ste)?|si|și|vreau|un|o|de|la|cu)\b', ' ', candidate, flags=re.IGNORECASE)
                 # Remove leftover punctuation and collapse spaces
