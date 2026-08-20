@@ -28,10 +28,15 @@ BOOKING_KEYWORDS_RO = [
     "booking", "disponibil", "liber", "slot", "vreau sa vin", "vreau să vin",
     "când pot", "cand pot", "vreau sa ma programez", "vreau să mă programez",
     "as dori o programare", "aș dori o programare",
+    # T3e.5 (D41): a repeat-booking request ("mai vreau una", after the
+    # first is already done) carries no other booking word at all — the
+    # table's own S26 example matched none of the phrases above.
+    "mai vreau", "mai doresc", "inca o programare", "încă o programare",
 ]
 BOOKING_KEYWORDS_EN = [
     "appointment", "book", "schedule", "available", "slot",
     "when can", "i want to come", "i'd like to come",
+    "another one", "one more", "another appointment",
 ]
 
 # ─── Day Name → Weekday Number Mapping ────────────────────────────────────────
@@ -78,16 +83,29 @@ _COMMON_EMAIL_DOMAINS = (
 
 def _domains_one_edit_apart(a: str, b: str) -> bool:
     """True if a and b differ by exactly one character substitution,
-    insertion or deletion (edit distance == 1). a == b returns False —
-    callers check for an exact match separately."""
+    insertion, deletion, or adjacent transposition (Damerau-Levenshtein
+    distance == 1). a == b returns False — callers check for an exact
+    match separately.
+
+    T3c.5: transposition added (D36) — "gmial.com"/"gmail.com" differ by a
+    swap of two adjacent characters, which is two substitutions under plain
+    Levenshtein but a single operation under Damerau-Levenshtein, and
+    adjacent-letter swaps are one of the most common real typing errors.
+    The three original operations are unchanged; this only adds a fourth."""
     if a == b:
         return False
     la, lb = len(a), len(b)
     if abs(la - lb) > 1:
         return False
     if la == lb:
-        diffs = sum(1 for x, y in zip(a, b) if x != y)
-        return diffs == 1
+        diff_positions = [i for i in range(la) if a[i] != b[i]]
+        if len(diff_positions) == 1:
+            return True
+        if (len(diff_positions) == 2
+                and diff_positions[1] == diff_positions[0] + 1):
+            i, j = diff_positions
+            return a[i] == b[j] and a[j] == b[i]
+        return False
     shorter, longer = (a, b) if la < lb else (b, a)
     i = j = skipped = 0
     while i < len(shorter) and j < len(longer):
@@ -213,6 +231,100 @@ def find_service_in_message(
     """
     candidates = find_service_candidates(message, service_durations, knowledge_base)
     return candidates[0] if len(candidates) == 1 else None
+
+
+# ─── T3c.5 (S16): fuzzy service-name guessing ───────────────────────────────
+# find_service_candidates() above requires an exact substring or a ≥4-char
+# prefix match - a misspelled service name ("cpnsulatia de urgenta") matches
+# nothing and falls through to the generic redirect (D36). This tier only
+# runs when that exact/prefix pass found nothing at all - it never competes
+# with or changes an exact/prefix match.
+
+def _levenshtein_distance(a: str, b: str) -> int:
+    """Standard iterative edit distance (substitution/insertion/deletion).
+    Not Damerau - a transposition costs 2 here, same as looks_like_email_typo's
+    pre-T3c.5 behaviour - which is fine at the distances this is used at
+    (threshold ≤2): a genuine adjacent-swap typo in a service name still
+    scores within threshold for any service long enough to allow distance 2
+    at all (see _fuzzy_service_threshold)."""
+    if a == b:
+        return 0
+    la, lb = len(a), len(b)
+    if la == 0:
+        return lb
+    if lb == 0:
+        return la
+    prev = list(range(lb + 1))
+    for i in range(1, la + 1):
+        curr = [i] + [0] * lb
+        for j in range(1, lb + 1):
+            cost = 0 if a[i - 1] == b[j - 1] else 1
+            curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+        prev = curr
+    return prev[lb]
+
+
+def _fuzzy_service_threshold(length: int) -> int:
+    """Max edit distance allowed for a service name of this (diacritics-
+    stripped) length, before comparing anything. The table's own ceiling is
+    2 characters - applied only to names long enough that 2 characters is a
+    minority of the name. Scaled down for shorter names for the same reason
+    find_service_candidates' own prefix pass requires ≥4 characters: a fixed
+    distance of 2 against a short name is a large fraction of it and would
+    guess between genuinely different, short, unrelated services.
+      < 4 chars: 0 (never fuzzy-guessed - matches the prefix-pass floor)
+      4-7 chars: 1
+      >= 8 chars: 2 (the table's ceiling)
+    """
+    if length < 4:
+        return 0
+    if length < 8:
+        return 1
+    return 2
+
+
+def find_fuzzy_service_guess(message: str, service_durations: Optional[dict]) -> List[str]:
+    """
+    Services within edit distance of the (noise-stripped, diacritics-
+    stripped) whole message, compared to each (diacritics-stripped) whole
+    service name - only the services at the SINGLE BEST distance found, so
+    a service that's merely within threshold but strictly farther than the
+    best match doesn't create a false ambiguity. Caller distinguishes: one
+    result -> guess and ask for confirmation; two or more (tied at the same
+    best distance) -> ask which, same as find_service_candidates' own
+    ambiguous case; zero -> no guess, existing service-list fallback
+    unchanged.
+
+    Comparing the WHOLE message (not per-word) matches the table's own S16
+    example - a full misspelling of the service name with no other text -
+    and keeps this a single, auditable comparison per service rather than a
+    substring-alignment search. _NAME_NOISE_RE strips the same booking-verb
+    filler ("vreau", "aș dori", "o", "programare"...) already stripped
+    before name inference, so "vreau cpnsulatia de urgenta" compares as
+    just "cpnsulatia de urgenta". A message that still contains substantial
+    extra text after stripping simply won't be close enough to any service
+    to guess - falls through to the unchanged list/redirect, not a defect,
+    since the table's own ceiling (2 characters) rules that out anyway.
+    """
+    if not service_durations:
+        return []
+    stripped = _NAME_NOISE_RE.sub(" ", message)
+    msg_norm = _strip_diacritics(stripped).strip()
+    if not msg_norm:
+        return []
+    scored = []
+    for svc in service_durations:
+        svc_norm = _strip_diacritics(svc)
+        threshold = _fuzzy_service_threshold(len(svc_norm))
+        if threshold == 0:
+            continue
+        dist = _levenshtein_distance(msg_norm, svc_norm)
+        if dist <= threshold:
+            scored.append((dist, svc))
+    if not scored:
+        return []
+    best = min(d for d, _ in scored)
+    return [svc for d, svc in scored if d == best]
 
 
 def _extract_time(message: str) -> Optional[str]:
@@ -1212,12 +1324,25 @@ def is_question_signal(message: str, language: str = "ro") -> bool:
     return False
 
 
+# T3d.5 (D38): Romanian attaches the definite article as a noun suffix
+# ("servicii" -> "serviciile", "program" -> "programul"), so a plain
+# \bword\b regex misses the articled form outright — the word boundary
+# right after the bare form never occurs inside the longer, suffixed one.
+# Each noun below gets its own small, explicit suffix alternation
+# (definite article "-ul"/"-le", plural "-e"/"-ele") rather than a
+# trailing `\w*` wildcard: "program" in particular shares its root with
+# the *booking* verb family ("programare", "programez", "programați" -
+# BOOKING_KEYWORDS_RO), and a wildcard suffix would misclassify a genuine
+# booking-intent message as a schedule question. Verbs ("oferiti"/"oferi"
+# /"deschideti"/"inchideti"/"lucrati") and adjectives ("deschis") are left
+# as bare forms - Romanian conjugation/agreement is a different
+# phenomenon from noun+article and out of this audit's scope (D38).
 _SERVICES_QUESTION_RE = re.compile(
-    r'\bservicii\b|\bservices\b|\boferiti\b|\boferi\b|\btratamente\b|\boffer\b',
+    r'\bservicii(?:le)?\b|\bservices\b|\boferiti\b|\boferi\b|\btratamente(?:le)?\b|\boffer\b',
     re.IGNORECASE,
 )
 _SCHEDULE_QUESTION_RE = re.compile(
-    r'\bprogram\b|\borar\b|\bdeschis\b|\bdeschideti\b|\binchideti\b|\blucrati\b'
+    r'\bprogram(?:ul|e|ele)?\b|\borar(?:ul|e|ele)?\b|\bdeschis\b|\bdeschideti\b|\binchideti\b|\blucrati\b'
     r'|\bhours\b|\bopen\b|\bclosed\b|\bschedule\b',
     re.IGNORECASE,
 )
@@ -1301,7 +1426,19 @@ def match_disambiguation_reply(candidates: List[str], reply: str) -> List[str]:
     the customer isn't trapped), one element if the reply is unambiguous
     (caller commits it), more than one if the reply narrows but doesn't
     resolve the set (caller re-asks with just those).
+
+    T3c.5 (D36): a single-candidate list — find_fuzzy_service_guess()'s own
+    single-guess case — has nothing to distinguish (the word-set-minus-
+    common computation in _distinguishing_words is always empty for exactly
+    one candidate), and the bot's own question at that point is a yes/no
+    confirmation ("Ați vrut X?"), not a "which one". Resolved by affirmation
+    instead: an affirmative reply confirms the guess, anything else clears
+    it (same "never trap the customer" fallthrough as the empty-match case
+    below), never by trying to match distinguishing words against a set
+    that doesn't exist.
     """
+    if len(candidates) == 1:
+        return candidates if _is_simple_affirmation(reply) else []
     reply_words = set(_strip_diacritics(reply).split())
     distinguishing = _distinguishing_words(candidates)
     return [c for c in candidates if distinguishing[c] & reply_words]

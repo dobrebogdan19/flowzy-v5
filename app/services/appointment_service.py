@@ -7,9 +7,11 @@ FIXED: Removed duplicate methods, kept best validations from both versions
 from datetime import datetime, date, time, timedelta, timezone
 from typing import Optional, List, Tuple
 from sqlalchemy import select, update, delete, and_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Appointment, AppointmentStatus, Client
+from app.services.ai_service import _nearest_slot
 from app.services.calendar_service import get_calendar_service, invalidate_slots_cache
 from app.services.email_service import get_email_service
 from app.services.usage_service import UsageService
@@ -44,16 +46,24 @@ class AppointmentService:
             if apt_date < date.today():
                 return (None, get_message("APPOINTMENT_DATE_IN_PAST", "en" if _en else "ro"))
 
-            from app.config import get_settings
-            settings = get_settings()
+            # T3e.5 (D41): fast-path existence check only — no .with_for_update().
+            # A lock cannot serialize two requests that both find zero rows here
+            # (the exact double-booking case: neither has anything to lock), so
+            # it never actually prevented the race it looked like it guarded
+            # against (proved directly against real Postgres, T3e/Session 36).
+            # The real guarantee is migration 008's partial unique index on
+            # (client_id, appointment_date, appointment_time) WHERE status !=
+            # 'cancelled' — the database rejects the loser's INSERT outright;
+            # caught below as an IntegrityError. This check just avoids paying
+            # for a doomed insert (calendar call, email, etc.) in the common,
+            # non-race case where the slot was already taken well before this
+            # request arrived.
             existing_query = select(Appointment).where(
                 Appointment.client_id == client_id,
                 Appointment.appointment_date == apt_date,
                 Appointment.appointment_time == apt_time,
                 Appointment.status != AppointmentStatus.CANCELLED.value
             )
-            if "sqlite" not in settings.DATABASE_URL:
-                existing_query = existing_query.with_for_update()
             result = await self.db.execute(existing_query)
             existing = result.scalar_one_or_none()
             if existing:
@@ -91,8 +101,46 @@ class AppointmentService:
                 status=AppointmentStatus.CONFIRMED.value,
                 session_id=session_id
             )
-            self.db.add(appointment)
-            await self.db.flush()
+            try:
+                # A SAVEPOINT (begin_nested), not a plain flush — a bare
+                # `self.db.rollback()` on IntegrityError would roll back the
+                # WHOLE session and unconditionally expire every object it
+                # already tracks (SQLAlchemy does this regardless of
+                # expire_on_commit — that flag only governs commit), including
+                # the `client` object chat.py loaded before ever calling this
+                # method and keeps using afterward (e.g. `client.bot_name` in
+                # its own response). Under AsyncSession, touching an expired
+                # attribute outside an explicit `await session.refresh(...)`
+                # raises MissingGreenlet, not a silent reload - confirmed
+                # directly this way while building S27 (T3e.5). A savepoint
+                # rolls back only this insert (add() included, so a failed
+                # attempt doesn't leave a half-pending object behind either);
+                # the rest of the session, including `client`, is untouched.
+                async with self.db.begin_nested():
+                    self.db.add(appointment)
+                    await self.db.flush()
+            except IntegrityError:
+                # T3e.5 (D41): the real double-booking guard — migration 008's
+                # partial unique index rejected this insert because another
+                # request won the race for the identical slot between our
+                # existence check above and this flush. The loser gets the
+                # same reply as picking an already-taken time mid-conversation
+                # (TIME_REQUESTED_TAKEN), not a raw error. `nearest` is
+                # computed from the day's known slots (passed through from
+                # chat.py's own booking_state["day_slots"] — the same list the
+                # customer was already shown), excluding the exact time that
+                # just lost the race, since that slot's own staleness is what
+                # caused the race in the first place.
+                invalidate_slots_cache(client_id)
+                known_slots = [
+                    s for s in appointment_data.get('day_slots', []) if s != time_str
+                ]
+                nearest = _nearest_slot(time_str, known_slots)
+                if nearest:
+                    return (None, get_message("TIME_REQUESTED_TAKEN", "en" if _en else "ro").format(
+                        time=time_str, nearest=nearest,
+                    ))
+                return (None, get_message("APPOINTMENT_SLOT_JUST_BOOKED", "en" if _en else "ro"))
             logger.info(f"🎯 [{client_id}] Created appointment {appointment.appointment_id}")
 
             # Tag the session with customer email so GDPR erasure can find it

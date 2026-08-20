@@ -229,6 +229,15 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "ro": "Care serviciu doriți: {a} sau {b}?",
         "en": "Which service would you like: {a} or {b}?",
     },
+    # ── T3c.5 (S16, D36): fuzzy service-name guess confirmation. Live via
+    #    app/routers/chat.py's turn classifier, find_fuzzy_service_guess()
+    #    (ai_service.py) - only reached when the exact/prefix pass above
+    #    found nothing at all and exactly one service is within the table's
+    #    edit-distance threshold. ──
+    "SERVICE_GUESS_CONFIRM": {
+        "ro": "Ați vrut *{service}*?",
+        "en": "Did you mean *{service}*?",
+    },
     "INVALID_NAME": {
         "ro": "Nu am înțeles numele. Îmi puteți spune cum vă numiți?",
         "en": "I did not catch that. Could you tell me your name?",

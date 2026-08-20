@@ -12,6 +12,8 @@ code (the customer's name was silently dropped by
 filed as a Finding, and this test was not written until the defect was
 fixed.
 """
+from datetime import date
+
 import pytest
 from sqlalchemy import select
 
@@ -28,8 +30,10 @@ DAY_ENTRY = {
 
 @pytest.mark.api
 async def test_s2_all_fields_in_one_message_skips_straight_to_confirmation(
-    client, db_session, sample_client, calendar_fake, openai_fake, sent_emails
+    client, db_session, sample_client, calendar_fake, openai_fake, sent_emails, freeze_today
 ):
+    # T3d.5 (D38): see test_s1's own comment - same hardcoded DAY_ENTRY date.
+    freeze_today(date(2026, 8, 24))
     sample_client.service_durations = {"Tuns bărbați": 30}
     await db_session.commit()
     calendar_fake.set_slots_available(days=[DAY_ENTRY])

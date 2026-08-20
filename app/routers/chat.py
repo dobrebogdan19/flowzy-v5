@@ -34,7 +34,7 @@ from app.services import (
 from app.services.session_service import SessionService, get_booking_state, DEFAULT_BOOKING_STATE
 from app.services.ai_service import (
     is_booking_intent, extract_all_fields, _is_abort, _is_simple_affirmation, _extract_time,
-    find_service_in_message, find_service_candidates, find_recommended_services, _nearest_slot, _is_negation,
+    find_service_in_message, find_service_candidates, find_recommended_services, find_fuzzy_service_guess, _nearest_slot, _is_negation,
     generate_booking_message, _is_offtopic_collecting, find_matching_day,
     looks_like_email_typo, is_question_signal, classify_question_topic,
     contains_obscenity, _build_schedule_summary, _format_times, _day_phrase_from_state,
@@ -191,13 +191,25 @@ async def chat(
                         _diag(f"[SLOTS] ERROR fetching calendar: {e}")
                         available_days = []
 
-                # DONE → block ALL messages (session ended, new booking requires new session)
+                # DONE → block every message EXCEPT one carrying booking intent
+                # (T3e.5, S26, D41): a customer asking for a second appointment
+                # in the same conversation ("mai vreau una") must not be told
+                # to start a new conversation - falls through to "idle" so the
+                # existing idle-phase intent detection just below (the same
+                # is_booking_intent()/find_service_in_message() check every
+                # brand-new conversation already goes through) resets
+                # booking_state completely and starts a fresh booking - not a
+                # second mechanism. Anything else in the done phase is
+                # unchanged.
                 if phase == "done":
-                    _done_msg = get_message("SESSION_ALREADY_DONE", language if language == "en" else "ro")
-                    return ChatResponse(
-                        success=True, message=_done_msg,
-                        session_id=session_id, bot_name=client.bot_name
-                    )
+                    if is_booking_intent(msg, language):
+                        phase = "idle"
+                    else:
+                        _done_msg = get_message("SESSION_ALREADY_DONE", language if language == "en" else "ro")
+                        return ChatResponse(
+                            success=True, message=_done_msg,
+                            session_id=session_id, bot_name=client.bot_name
+                        )
 
                 # T0.10: True when THIS message is the one that starts the booking —
                 # it already served its purpose (triggering the idle→collecting
@@ -920,6 +932,10 @@ async def chat(
                 "service": booking_state.get("service", ""),
                 "date": booking_state.get("day", ""),
                 "time": booking_state.get("time", ""),
+                # T3e.5 (D41): the day's known slots, so a lost double-booking
+                # race can render TIME_REQUESTED_TAKEN with a real nearest
+                # alternative instead of a generic "slot taken" message.
+                "day_slots": booking_state.get("day_slots", []),
             }
             _diag(f"[SC-CONFIRM] Scheduling affirmation → creating appointment: {_apt_data}")
             try:
@@ -1141,18 +1157,22 @@ async def chat(
                     return ChatResponse(success=True, message=_sc2_do_msg, session_id=session_id, bot_name=client.bot_name)
                 # outcome == "matched" and it's the already-selected day — nothing
                 # to change; fall through to the confirmation re-render below.
-            elif (_has_date_signal(request.message)
-                    and not _extract_time(request.message)
-                    and is_question_signal(request.message, language)):
-                # T0.6f Defect 1: the exact complement of the day-resolution
-                # gate above — a date-bearing message that is also a question.
-                # Scoped narrowly to what Defect 1 requires: a plain
-                # non-date question in scheduling phase is unaffected,
-                # keeping D20's own classification order untouched beyond
-                # this. Answer per D20's own boundary — a symptom deflects
-                # (D23), services/schedule are direct Python lookups,
-                # anything else escalates to GPT once — then
-                # re-show the confirmation exactly as it already was.
+            elif (is_question_signal(request.message, language)
+                    and not _extract_time(request.message)):
+                # T0.6f Defect 1 (date-bearing question) + T3d.5 (S24, D38):
+                # any question that isn't a time answer, date-bearing or
+                # not — widened from T0.6f's original gate, which required
+                # a date signal and left a plain "cât durează?" falling
+                # through to the unchanged confirmation re-render below
+                # with no answer at all (D25's own "Revisit if"). The
+                # day-resolution branch above already excludes questions
+                # (`not is_question_signal`), so there is no overlap to
+                # resolve — every question reaches exactly one of the two
+                # branches, same firing order as before this widening.
+                # Answer per D20's own boundary — a symptom deflects (D23),
+                # services/schedule are direct Python lookups, anything
+                # else escalates to GPT once — then re-show the
+                # confirmation exactly as it already was.
                 _sc2q_lang = "en" if language == "en" else "ro"
                 if is_medical_advice_request(request.message):
                     _sc2q_phone = (client.contact or {}).get("phone", "")
@@ -1571,10 +1591,11 @@ async def chat(
             # AMBIGUOUS_SERVICE — pending field is service, nothing extracted this turn,
             # but a partial match hits ≥2 candidates. Python asks which, zero GPT.
             _svc_candidates: list = []
-            if (booking_state.get("phase") == "collecting"
+            _svc_guard = (booking_state.get("phase") == "collecting"
                     and not booking_state.get("service")
                     and "service" not in extracted
-                    and not _is_simple_affirmation(msg)):
+                    and not _is_simple_affirmation(msg))
+            if _svc_guard:
                 _svc_candidates = find_service_candidates(msg, client.service_durations, client.knowledge_base or "")
             if len(_svc_candidates) >= 2:
                 # T0.6e: record the candidate set so the NEXT turn's reply
@@ -1589,6 +1610,42 @@ async def chat(
                 await client_svc.update_last_activity(client_id)
                 _diag(f"[CLASSIFY] AMBIGUOUS_SERVICE candidates={_svc_candidates} → Python msg, NO GPT")
                 return ChatResponse(success=True, message=_amb_msg, session_id=session_id, bot_name=client.bot_name)
+
+            # T3c.5 (S16, D36): no exact/prefix match at all — try a fuzzy
+            # guess (edit distance, see find_fuzzy_service_guess) before
+            # falling through to the generic redirect/list. Same guard as
+            # the exact-tier check above (only runs when that tier found
+            # nothing — never competes with an exact/prefix match).
+            elif _svc_guard:
+                _fuzzy_candidates = find_fuzzy_service_guess(msg, client.service_durations)
+                if len(_fuzzy_candidates) == 1:
+                    # Reuse pending_disambiguation (T0.6e/D24, T3a.5/D33) —
+                    # match_disambiguation_reply() resolves a single-item
+                    # list by affirmation (D36), so the NEXT turn's "da" is
+                    # picked up by the existing pending-disambiguation block
+                    # above with zero further changes there.
+                    booking_state["pending_disambiguation"] = _fuzzy_candidates
+                    _guess_msg = get_message("SERVICE_GUESS_CONFIRM", _cls_lang).format(service=_fuzzy_candidates[0])
+                    _guess_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+                    await session_svc.save_messages(session_id, request.message, _guess_msg, booking_state=_guess_clean)
+                    await usage_svc.increment_messages(client_id)
+                    await client_svc.update_last_activity(client_id)
+                    _diag(f"[CLASSIFY] SERVICE_GUESS candidate={_fuzzy_candidates[0]!r} → Python msg, NO GPT")
+                    return ChatResponse(success=True, message=_guess_msg, session_id=session_id, bot_name=client.bot_name)
+                elif len(_fuzzy_candidates) >= 2:
+                    # Two or more services tied at the same best distance —
+                    # ask which, same existing AMBIGUOUS_SERVICE wording and
+                    # pending_disambiguation mechanism as the exact-tier
+                    # ambiguity above, no new resolution code needed.
+                    booking_state["pending_disambiguation"] = _fuzzy_candidates
+                    _fuzzy_head = ", ".join(_fuzzy_candidates[:-1])
+                    _fuzzy_msg = get_message("AMBIGUOUS_SERVICE", _cls_lang).format(a=_fuzzy_head, b=_fuzzy_candidates[-1])
+                    _fuzzy_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+                    await session_svc.save_messages(session_id, request.message, _fuzzy_msg, booking_state=_fuzzy_clean)
+                    await usage_svc.increment_messages(client_id)
+                    await client_svc.update_last_activity(client_id)
+                    _diag(f"[CLASSIFY] SERVICE_GUESS tied candidates={_fuzzy_candidates!r} → Python msg, NO GPT")
+                    return ChatResponse(success=True, message=_fuzzy_msg, session_id=session_id, bot_name=client.bot_name)
 
             if not _has_question:
                 _offtopic = _is_offtopic_collecting(msg, booking_state) and not extracted

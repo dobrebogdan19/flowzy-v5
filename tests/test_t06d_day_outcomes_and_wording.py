@@ -103,12 +103,25 @@ def _freeze_today(monkeypatch, frozen=TODAY):
     ai_service's date.today() is what lets the API-level tests use the same
     fixed 2026-08-18 window as the unit-level ones, so "20/30 august" resolve
     exactly as they did against the real transcript regardless of the actual
-    machine clock the suite runs on."""
+    machine clock the suite runs on.
+
+    T3d.5 (D38): also freezes appointment_service's own date.today() —
+    appointment_service.create_appointment() (appointment_service.py:44,
+    `if apt_date < date.today()`) independently imports `date` from
+    `datetime` and re-validates the requested date isn't in the past at
+    booking time. A test that books a hardcoded date without freezing this
+    too stays green only until the real calendar catches up to that date -
+    exactly what broke TestAfterBookingPhone (Session 34, filed as a
+    Finding; fixed here rather than patched around, see D38). Both classes
+    share one `_FixedDate`, so `isinstance(x, date)` and any date-to-date
+    comparison between the two modules keeps working - they're the same
+    subclass of the real date, not two unrelated fakes."""
     class _FixedDate(date):
         @classmethod
         def today(cls):
             return frozen
     monkeypatch.setattr("app.services.ai_service.date", _FixedDate)
+    monkeypatch.setattr("app.services.appointment_service.date", _FixedDate)
 
 
 async def _fetch_state(db_session, session_id) -> dict:
@@ -515,6 +528,7 @@ class TestAfterBookingPhone:
     async def test_default_confirmation_includes_business_phone(
         self, client, db_session, sample_client, monkeypatch
     ):
+        _freeze_today(monkeypatch)
         window = [_entry(date(2026, 8, 20), slots=("09:00", "09:30", "10:00"))]
         _fake_calendar(monkeypatch, window)
         session = await _make_session(db_session, sample_client.client_id, _full_scheduling_state())
@@ -532,6 +546,7 @@ class TestAfterBookingPhone:
     async def test_clients_own_template_without_phone_placeholder_still_gets_the_phone(
         self, client, db_session, sample_client, monkeypatch
     ):
+        _freeze_today(monkeypatch)
         sample_client.widget_config = {
             **sample_client.widget_config,
             "confirmation_message": "Gata, {name}! Te așteptăm pe {date} la {time}.",

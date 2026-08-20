@@ -28,6 +28,8 @@ not, by itself, prove every reply actually renders in English; this
 character-set scan is what does that proving, applied independently after
 every turn below.
 """
+from datetime import date
+
 import pytest
 from sqlalchemy import select
 
@@ -55,8 +57,10 @@ def _assert_no_romanian(text: str, convo) -> None:
 
 @pytest.mark.api
 async def test_s4_clean_five_field_booking_english_client(
-    client, db_session, demo_professional_en_client, calendar_fake, openai_fake, sent_emails
+    client, db_session, demo_professional_en_client, calendar_fake, openai_fake, sent_emails, freeze_today
 ):
+    # T3d.5 (D38): see test_s1's own comment - same hardcoded DAY_ENTRY date.
+    freeze_today(date(2026, 8, 24))
     calendar_fake.set_slots_available(days=[DAY_ENTRY])
     convo = Conversation(client, demo_professional_en_client.client_id)
 

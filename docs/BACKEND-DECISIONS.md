@@ -1183,6 +1183,750 @@ currently scoped to services only, by the shape of both its existing
 
 ---
 
+## D34 — T3b: two judgment calls, both interpreting existing code/wording rather than inventing anything
+
+**Decided.** T3b (S11-S15) needed no application-code decision — all five
+scenarios passed against current code on the first or second test run, no
+defect found. Two judgment calls arose in how to *test* two of them,
+neither dictated word-for-word by the table:
+
+1. **S12's "programul real al firmei" reading.** The table's own bot
+   description says `DAY_OUTSIDE_WORKING_HOURS` + "the business's real
+   schedule." Read literally, this could mean the rendered message should
+   contain opening-hours text. It doesn't, and can't: the key's actual
+   template (`app/messages.py`) is `"{day} nu lucrăm. Prima zi disponibilă
+   este {next_day}. Vă convine?"` — two placeholders, neither an hours
+   listing. Decided "programul real" refers to `{next_day}` itself being
+   schedule-grounded (the real `available_days[0]`, reflecting what the
+   business's actual calendar/schedule produced) rather than an invented
+   placeholder date — not that hour-range text appears anywhere. The
+   test asserts `{next_day}` against `available_days[0]` computed through
+   the same private helper (`_day_phrase_from_entry`) every other test in
+   this suite already uses for the same purpose, and separately asserts
+   the fixture itself models a real closed day
+   (`sample_client.schedule["sunday"] is None`) before relying on it.
+2. **S15's slot-shape choice.** The table requires the nearest free time
+   AND the full slot list in one reply. `_format_times()` has two
+   behaviors for more than 4 slots: evenly-spaced slots collapse to a
+   synthesized range ("between X and Y"), where the range's end boundary
+   is a real clock time but not itself a bookable slot (a deliberate,
+   documented summarization feature — see the function's own docstring).
+   Irregularly-spaced slots instead name the first three literally, plus
+   "and a few more." Chose irregular spacing specifically so every time
+   token asserted against `day_slots` in the anti-invention check is
+   either a genuine slot or the customer's own echoed-back request — the
+   range format would have produced a token (the synthesized end
+   boundary) that fails a naive "must be a real slot" check for a reason
+   that has nothing to do with an actual defect.
+
+**Why these count as decisions, not just implementation.** Both required
+reading the actual code/message templates to resolve an ambiguity the
+table's prose alone doesn't settle, and a different (equally defensible on
+a first read) choice would have produced a different test. Recording them
+so a future session extending Grupa 3 coverage (or revisiting S12/S15) has
+the reasoning, not just the result.
+
+**Rejected.** For S12: asserting the message contains literal hours text
+— there is nowhere in `DAY_OUTSIDE_WORKING_HOURS` for that to appear;
+would have required inventing a wording change out of scope for a
+tests-only task. For S15: using evenly-spaced slots and loosening the
+anti-invention check to tolerate the range boundary as a special case —
+would have weakened the check's own guarantee (any token not literally a
+slot) instead of just picking fixture data that avoids the false
+positive.
+
+**Revisit if.** A future task adds an hours-listing placeholder to
+`DAY_OUTSIDE_WORKING_HOURS` itself (would make S12's assertion incomplete,
+not wrong) or changes `_format_times()`'s range-vs-list threshold/behavior
+(would need S15's fixture slots re-checked against whatever the new
+boundary is).
+
+---
+
+## D35 — T3c: continued to S18/S19 after S17 turned out to be a second table-vs-code disagreement, rather than stopping the whole session (departs from the T3a/Session 28 precedent)
+
+**Decided.** S16 (already-known defect) and S17 (a newly-discovered
+disagreement — its own literal third message, "ion@gmial.com", is a
+transposition typo `looks_like_email_typo()` doesn't catch, so it's
+accepted and saved instead of triggering `EMAIL_LOOKS_LIKE_TYPO`) were
+both handled per the task's own general instruction: write the test to
+the table's literal spec, run it, confirm the failure, delete it,
+report it — no application code touched. Having found a *second*
+unanticipated disagreement in the same session, this task then continued
+to S18 and the whitespace-only half of S19 rather than stopping the
+session entirely. Both proved out clean (S18's reject/reject/explain/
+accept sequence and short-name non-rejection; S19's whitespace-only
+state-preservation) — kept as passing tests,
+`tests/harness/test_s18_name_that_is_not_a_name.py` and
+`tests/harness/test_s19_empty_or_whitespace_message.py`. S19's own
+empty-string half turned out to be a *third* disagreement (`ChatRequest.
+message`'s `Field(..., min_length=1)` 422s before `chat.py` ever runs) and
+was handled the same write/confirm/delete/report way as S16/S17.
+
+**Why.** The task prompt's general instruction — "write the test, confirm
+it fails, DELETE it, report, and stop before writing the rest" — is
+genuinely ambiguous about scope: does "the rest" mean the rest of *that
+one test's assertions*, or the rest of *the task's remaining scenarios*?
+Direct precedent exists on the "whole task" reading: T3a/Session 28 found
+S7 to be an unanticipated defect and stopped entirely, leaving S8, S9 and
+S10 for Session 29 — even though S9/S10 turned out to be unrelated to
+S7's email-correction defect once actually attempted. That precedent
+argues for stopping here too. This session read it differently, for two
+reasons specific to this situation and not equally true of T3a's: (1) the
+task prompt itself already anticipated *one* defect in this exact scope
+(S16, explicitly labeled "KNOWN DEFECT, expected to fail" with its own
+write/confirm/delete/report instructions) and still asked for S17-S19 to
+be attempted afterward — the general "stop" line cannot mean "stop dead
+at the first defect" without contradicting the task's own explicit plan
+to continue past S16; (2) S18 and S19's whitespace half are verified,
+by inspection, to exercise mechanisms (`is_structurally_invalid_name()`,
+the name-rejection-loop wiring, the whitespace-handling path) with no
+code-level relationship to service matching or email-typo detection —
+unlike T3a's Grupa 2, where every one of S5-S10 exercises the same
+extraction/classification machinery a fix to one scenario could plausibly
+touch. Given (1) and (2) together, treating "stop before writing the
+rest" as scoped to the disagreeing scenario (don't force S17's failing
+assertion to pass, don't invent behavior, delete and report it) rather
+than the whole task's remaining scope produced real, correct, independent
+coverage instead of nothing.
+
+**Rejected.** Stopping entirely after S17, leaving S18 and S19 both
+unattempted for a future session — the literal T3a/Session 28 precedent.
+Rejected because S16 was already an anticipated exception to "stop on any
+defect," so the precedent doesn't transfer cleanly, and because S18/S19
+were verified to be mechanically unrelated to either defect before
+writing them, unlike T3a's case where that independence was only
+discovered after the fact in Session 29. Loosening S17's or S19's
+empty-string assertions to match current (wrong) behavior instead of
+deleting the tests — explicitly forbidden by the task and by BACKEND.md
+§4/D6.
+
+**Revisit if.** Dobre disagrees with this reading and wants a hard stop
+the next time any scenario-table task hits an unanticipated defect,
+regardless of how independent the remaining scenarios look on inspection
+— that would make T3a/Session 28's behavior the binding precedent, not
+this session's narrower one, and this decision should be superseded
+rather than left standing as competing guidance.
+
+---
+
+## D36 — T3c.5: fuzzy service-name guessing (plain Levenshtein, length-scaled threshold) and email-typo transposition (Damerau-Levenshtein distance 1), both reusing existing mechanisms
+
+**Decided.** Two independent fixes for the two real defects T3c (Session
+32) found, plus one table correction Dobre made himself (not a code
+decision).
+
+1. **Service-name fuzzy guessing (S16).** New `find_fuzzy_service_guess()`
+   (`ai_service.py`), not a change to `find_service_in_message()`/
+   `find_service_candidates()` (byte-unchanged) — a new fallback tier that
+   only runs when the exact/prefix pass finds nothing. **Algorithm:**
+   standard Levenshtein edit distance (substitution/insertion/deletion),
+   not Damerau-Levenshtein — a transposed pair of letters in a service
+   name still scores within threshold at the distances this runs at (≤2),
+   since it costs 2 under plain Levenshtein and the ceiling is 2 anyway,
+   so the extra transposition-detection complexity Defect 2 needed wasn't
+   needed here. **Whole message, not per-word:** the (noise-stripped via
+   the existing `_NAME_NOISE_RE`, diacritics-stripped) message is compared
+   as one string against each whole (diacritics-stripped) service name.
+   Chosen over a per-word or substring-alignment search because the
+   table's own S16 example is a full-phrase typo of the entire service
+   name with no other text, and a whole-string comparison is a single,
+   auditable comparison per service rather than a sliding-window search —
+   simpler, and sufficient for what the table actually specifies. The
+   filler-strip (reusing, not duplicating, `_NAME_NOISE_RE`) generalizes
+   past the bare literal example to "vreau {typo'd service}"-shaped
+   messages without inventing a new word list. A message with substantial
+   extra text beyond filler simply won't be close enough to guess — same
+   as today's behaviour (falls through to the unchanged list/redirect),
+   not a new gap. **Threshold scales with length**, proposed rather than
+   silently picked: <4 (diacritics-stripped) characters → fuzzy disabled
+   entirely for that service (mirrors `find_service_candidates()`'s own
+   prefix-pass floor and its stated reason — a fixed distance against a
+   short name is a large fraction of it); 4-7 characters → max distance 1;
+   ≥8 characters → max distance 2 (the table's own stated ceiling, applied
+   only once a name is long enough that 2 characters is a minority of it).
+   Only services *tied* at the single best in-threshold distance count as
+   ambiguous — a technically-in-threshold but strictly farther candidate
+   doesn't block a confident guess of the closer one. One guess → new
+   `SERVICE_GUESS_CONFIRM` message (Dobre's exact wording), reusing
+   `pending_disambiguation` (T0.6e/D24, extended in T3a.5/D33 for a GPT
+   recommendation, now a third trigger). `match_disambiguation_reply()`
+   gained one new branch: a single-candidate list is resolved by
+   `_is_simple_affirmation()` instead of distinguishing words (there is
+   nothing to distinguish with one candidate — its own
+   `_distinguishing_words()` helper returns an empty set for that case by
+   construction) — this is the only change needed anywhere in the
+   resolution path; `chat.py`'s existing pending-disambiguation block
+   (T0.6e) needed zero changes, since it already branches generically on
+   the returned list's length. Two-or-more tied → the existing
+   `AMBIGUOUS_SERVICE` wording and mechanism, unchanged.
+2. **Email-typo transposition (S17).** `_domains_one_edit_apart()`
+   extended in place: for same-length strings, alongside the existing
+   "exactly one differing position" check, a new check for "exactly two
+   differing positions, adjacent, and swapped" — Damerau's transposition
+   operation. The three original operations are unchanged in logic, only
+   additive. `looks_like_email_typo()` itself, and every pinned test
+   asserting it, needed no changes — the widening happens entirely inside
+   the helper function they already call.
+3. **S19's empty-string half — Dobre's decision, not a code fix.** The
+   widget never sends an empty message, and a 422 (Pydantic's
+   `min_length=1`) is the correct response to one. `docs/SCENARII-
+   COMPORTAMENT.md`'s S19 entry corrected to specify whitespace-only input
+   only, with a note explaining the empty-string boundary — the table was
+   wrong here, not the code, the reverse of Defects 1 and 2.
+
+**Why.** Both fixes follow the pattern this work stream has used since
+D32/D33: extend an existing mechanism additively rather than build a
+parallel one, and reuse `pending_disambiguation` specifically because
+every prior extension of it (T0.6e's own candidate-set resolution, T3a.5's
+GPT-recommendation trigger) has been "a new *source* of candidates
+resolved by the same existing *resolution* code," and this is the same
+shape a third time — a fuzzy guess is just a candidate set of size 1 or
+more, produced differently but resolved identically. The length-scaled
+threshold was requested explicitly (the task's own "propose the rule
+rather than silently applying one") because a fixed distance-2 ceiling
+against a short service name would guess between genuinely unrelated
+services — the same reasoning `find_service_candidates()`'s own ≥4-char
+prefix floor already encodes for a different matching tier, reused here
+rather than invented fresh.
+
+**Rejected.** Damerau-Levenshtein for the service-name guess too (for
+consistency with Defect 2) — unnecessary complexity: at the threshold
+this runs at (≤2), a transposition already scores within range under
+plain Levenshtein, so the extra operation type would never change an
+outcome, only add a code path with nothing exercising it differently. A
+fixed (non-length-scaled) distance-2 threshold for every service name —
+would let a 2-character difference match against short names where that's
+most of the name, exactly what the task asked to avoid guessing at
+silently. A brand-new resolution mechanism for the single-guess
+confirmation, instead of extending `match_disambiguation_reply()` — would
+duplicate `chat.py`'s existing pending-disambiguation block for no
+reason, since the existing block already branches generically on the
+returned list's length once the matching function itself knows how to
+handle one candidate. Fixing S19's empty-string case in code (loosening
+`min_length` to 0) — Dobre's explicit call: the 422 is correct, the table
+was wrong.
+
+**Revisit if.** A real client service catalog has many short (<8-char),
+closely-named services — not observed in any of the 8 `clients/` configs
+today, same caveat D33 left for `find_recommended_services()`'s own
+candidate cap; the 4/8-character threshold boundaries would need
+re-checking against real data, not just the constructed test fixtures
+here. Also revisit if Dobre wants transposition-awareness in the
+service-name guess too, even though it's currently provably unnecessary
+at threshold ≤2 — would matter only if the ceiling itself is later raised
+above 2.
+
+---
+
+## D37 — T3d: S22's three sub-cases tested across one vertical each (not a full matrix), S20's fixture deliberately used an unconfigured service name, and the two date-hardcoded test failures were reported, not touched
+
+**Decided.** Three judgment calls, none dictated word-for-word by the
+table.
+
+1. **S22's cross-vertical coverage.** The table asks that S22 "work
+   identically for dentist, auto service and notary — tested with three
+   different clients, the same message pattern" (its own `Testul
+   verifică` list). Since the feature does not exist at all yet — no code
+   anywhere in `app/` branches on `client.business_type` or any
+   vertical-specific signal for this detection — running the same
+   sub-case against a second or third client config would necessarily
+   fail for the exact same reason (no detector exists), proving nothing
+   the first failure didn't already prove. Chose instead to give each of
+   the three *sub-cases* (22a/22b/22c, which genuinely differ in code
+   path and expected behaviour) its own distinct vertical — auto-service
+   for 22a, auto-service for 22b, notary for 22c — so the report still
+   demonstrates the feature is meant to generalize, without three
+   redundant auto/dental/notary repeats of the identical sub-case.
+2. **S20's fixture deliberately asks about a service the client doesn't
+   offer.** The table's own example, "cât costă detartrajul?", assumes a
+   dental client with "detartraj" configured — but `extract_all_fields()`'s
+   SERVICE step has no way to distinguish "the customer is choosing this
+   service" from "the customer is asking about this service"; it matches
+   on substring presence alone. Using a client where "detartraj" IS
+   configured would make S20's own required assertion ("the question does
+   NOT set the service") collide with a different, already-correct,
+   already-pinned behaviour: `test_t10_classification.py`'s
+   `QUESTION_AND_ANSWER` test proves that a message which BOTH asks a
+   question AND names a real configured service SHOULD commit that
+   service (the customer genuinely told us). Testing S20 against a client
+   that doesn't offer "detartraj" isolates the actual property T0.10's
+   founding defect was about (asking ABOUT something is not the same as
+   CHOOSING it) from that other, intentionally-opposite, already-covered
+   case, without the two tests contradicting each other.
+3. **The two date-hardcoded `TestAfterBookingPhone` failures were
+   reported as a Finding, not fixed, not argued into the baseline, and
+   not silently worked around by rerunning against an earlier date.**
+   Confirmed the root cause by hand (the `[SC-CONFIRM] Appointment
+   creation FAILED` diagnostic naming the exact guard) before concluding
+   this was unrelated to T3d, rather than assuming from the symptom
+   alone. Chosen because BACKEND.md §4/D6 requires arguing a pre-existing
+   test failure in writing, never quietly adjusting it — and this task's
+   own scope is Grupa 5 (S20-S24) HTTP-level scenarios, not `app/`
+   changes or test-data maintenance for an unrelated file.
+
+**Why.** All three follow the same underlying principle: don't manufacture
+coverage or a fix that isn't actually informative or in scope, and don't
+let an incidental discovery expand the task's own declared boundary.
+Point 1 avoids a mechanically pointless 3×3 test matrix. Point 2 avoids a
+fixture that would make two tests assert contradictory things about the
+same function for two different, equally valid reasons. Point 3 keeps
+"report defects found while testing Grupa 5" (the task's actual
+instruction) separate from "fix an unrelated test's stale fixture data"
+(a different, unscoped task) — mirroring how D35 already established that
+a mid-task discovery gets written up and reported, not silently absorbed
+into the work.
+
+**Rejected.** For point 1: running all three S22 sub-cases against all
+three verticals (9 tests) — would have taken roughly 3x the effort to
+prove the same "not built yet" conclusion nine times instead of three.
+For point 2: using the table's literal client/service pairing for S20 —
+would have produced a test whose own passing or failing depended on which
+of two correct-but-different behaviours (question-only vs.
+question-and-answer) the assertion happened to target, an avoidable
+ambiguity. For point 3: attempting a quick fix (changing the hardcoded
+date to a relative one) to get a clean "2 failed" baseline back — would
+be exactly the "quietly adjust a failing pre-existing test" BACKEND.md §4
+prohibits, done under time pressure rather than as a reasoned, argued
+decision Dobre signs off on.
+
+**Revisit if.** S22 is ever implemented for a client catalog that DOES
+have vertical-specific branching (e.g. a config flag distinguishing
+"medical" from "non-medical" verticals) — at that point testing across
+actual verticals would be informative and point 1's reasoning would no
+longer apply. Also revisit the date-hardcoding Finding specifically: if a
+future session needs `TestAfterBookingPhone` green again before its own
+work can proceed, fixing the fixture (relative date or frozen clock) is
+a legitimate, narrow follow-up — this decision only declines to do it
+inside T3d's own declared scope, not as a permanent position that it
+should never be fixed.
+
+---
+
+## D38 — T3d.5: explicit suffix alternation (not `\w*`) for the definite-article regex fix, a frozen clock (not relative dates) for date stability, and SC2's gate widened without touching its firing order
+
+**Decided.** Three fixes.
+
+1. **Regex widening, explicit alternation.** `_SCHEDULE_QUESTION_RE`'s
+   `\bprogram\b`/`\borar\b` → `\bprogram(?:ul|e|ele)?\b`/
+   `\borar(?:ul|e|ele)?\b`; `_SERVICES_QUESTION_RE`'s `\bservicii\b`/
+   `\btratamente\b` → `\bservicii(?:le)?\b`/`\btratamente(?:le)?\b`. A
+   named, closed suffix set (definite article, plural), not `\bword\w*\b`.
+   Audited every other RO keyword pattern named in the task — none else
+   needed fixing (full table in Session 35's log entry): interrogative
+   pronouns don't take articles; the negation/affirmation word sets are
+   exact-match on non-nouns; the abort-phrase and info-question-keyword
+   lists are substring matches, immune by construction; the day-name
+   carve-out regex already lists both forms explicitly.
+2. **Frozen clock, not relative dates, for date stability** — extending
+   an existing, working pattern rather than introducing a new one or a
+   dependency.
+3. **SC2's question branch gate widened in place** — dropped
+   `_has_date_signal(...)` from the `elif`, added nothing else.
+
+**Why (1).** `program` shares its root with the *booking* verb family
+(`programare`/`programez`/`programați`, `BOOKING_KEYWORDS_RO`) — a
+trailing `\w*` wildcard would match "programare" too (`program` + `are`),
+silently reclassifying a genuine booking-intent message as a schedule
+question. Verified directly, both before writing the fix (to confirm the
+risk was real) and after (to confirm the chosen alternation avoids it):
+none of `programare`/`programez`/`programati`/`programat`/`programarea`
+match `\bprogram(?:ul|e|ele)?\b`, while `programul`/`orarul`/`programe`/
+`orare`/`programele`/`orarele` all do. `servicii`/`tratamente` have no
+such colliding verb family, but the same explicit-alternation style was
+used for consistency and because the risk of an unnoticed future
+collision (a new booking keyword added later, tested only against the
+already-passing suite) isn't worth trading away for a shorter pattern.
+The audit itself exists because the task asked for it directly, and
+because this is a systematic category of bug, not a one-off — Romanian's
+article-as-suffix grammar makes every `\bword\b` pattern in this codebase
+a candidate, and checking once, deliberately, is cheaper than finding the
+next instance by accident the way S21 was found.
+
+**Why (2).** `freezegun`/`pytest-freezer` are not installed
+(`pip show freezegun`/`pytest-freezer` both report not found) and the
+task explicitly said not to add a dependency unasked. Independently of
+that constraint, this codebase already has a working, hand-rolled
+frozen-clock pattern —
+`test_t06d_day_outcomes_and_wording.py::_freeze_today()`, pre-existing,
+already used by several tests in that file — that turned out to have a
+narrower reach than it needed (it patched `app.services.ai_service.date`
+only; `appointment_service.py` imports `date` from `datetime`
+independently and was never covered). Extending a proven, already-in-use
+mechanism to close its own gap is a smaller, better-understood change
+than introducing relative-date arithmetic across 6 files whose fixture
+data (`day_name`, weekday-dependent slot lists) is written assuming a
+*specific* calendar date, not "some date N days out" — recomputing all of
+that correctly for a relative scheme would have been a materially larger
+diff for the same outcome. The full-suite sweep (grepping every
+`appointment_created` reference and every direct
+`AppointmentService.create_appointment()`/`AppointmentService(` call
+site — 7 files, exhaustive) is what makes "the fragile ones" a checked
+claim rather than a guess: those two searches cover the only two ways a
+test can reach `appointment_service.py:44`'s guard at all, so anything
+outside that intersection is provably inert with respect to *this*
+defect class, not merely unexamined.
+
+**Why (3).** D25 point 1's own original scoping (T0.6f) chose the
+narrower, date-signal-gated branch deliberately, to keep that session's
+diff to exactly what its own Defect 1 required — not because a wider gate
+was thought incorrect. D25's own "Revisit if" named this exact widening
+as the natural next step once someone had the room to make it. Since the
+day-resolution branch immediately above already excludes questions
+(`not is_question_signal(...)`), removing the date-signal requirement
+from the question branch's own gate cannot create a new overlap between
+the two — the two conditions were already complementary on
+`is_question_signal` alone; `_has_date_signal` was narrowing the *second*
+branch further, not distinguishing it from the first. Dropping that
+narrowing is therefore provably safe to reason about locally, without
+touching SC-CONFIRM, SC3, or the order any of the three fire in.
+
+**Rejected.** A `\w*`/`\b\w+\b`-style wildcard suffix for the schedule
+regex — would have matched the booking-verb family, a real regression
+risk confirmed by direct testing, not a theoretical one. Fixing only
+`_SCHEDULE_QUESTION_RE` and treating `_SERVICES_QUESTION_RE`'s identical
+gap as a separate, later concern — the task's own audit instruction was
+explicit ("fix only the ones that cause a wrong classification"), and
+this one clearly does. Relative dates (`date.today() + timedelta(...)`)
+for Item 2 — would have required recomputing weekday-dependent fixture
+fields (`day_name`, which slots are "available") for 6 files whose
+current form assumes one fixed calendar date, a larger and riskier diff
+than extending an already-proven frozen-clock helper. An `autouse`
+`freeze_today` fixture for the whole harness — would silently change what
+"in the past" / "beyond the window" means for S13/S14, which are built
+specifically to test outcomes relative to the real clock; opt-in avoids
+that collision entirely. Restructuring SC2 to fall through to D20's
+classifier generally (the larger alternative D25 itself named and
+rejected at the time) — the task's own constraint repeated it explicitly:
+widen the existing branch's gate, don't restructure or reorder.
+
+**Revisit if.** A future RO keyword pattern is added to `ai_service.py`
+without checking it against this same definite-article blind spot —
+worth a lint rule or a comment pointing back here if this keeps
+recurring. `test_t06d_day_outcomes_and_wording.py`'s `_freeze_today()`
+and `test_t07_defects.py`'s new local copy, plus the harness's
+`freeze_today` fixture, are now three independent implementations of the
+same four-line pattern — worth consolidating into one shared location if
+a fourth call site ever needs it, not worth it for three. If S22
+(professional advice) is ever implemented and needs SC2 to answer a
+scheduling-phase question differently than the collecting-phase
+classifier does today, revisit whether the three-way D20 boundary SC2
+reuses should itself gain a fourth branch — out of scope for this
+decision, which only widened SC2's *gate*, not its *answer logic*.
+
+---
+
+## D39 — T3e: S25's clock is the row's own `expires_at`, not `freeze_today`; the table's own bullets (not the Grupa 6 summary line) govern GPT-call-count; "no orphan row" reads as "no leaked duplicate," per D13
+
+**Decided.** Three small judgment calls for S25, all resolved by reading
+existing, already-settled material (D13, the table's own per-scenario
+bullets) rather than inventing a new answer.
+
+1. **Clock mechanism: age the row, don't freeze a clock.** Session
+   expiry is governed by `ChatSession.expires_at` (a `datetime` stamped
+   on the row once at creation, `now + 1h`) compared against
+   `datetime.utcnow()` at lookup time (`session_service.py:73`). Session
+   35's `freeze_today` fixture patches `date.today()` in two other
+   modules entirely (`ai_service`, `appointment_service`) for a
+   calendar-*day* question — it has no bearing on a `datetime.utcnow()`
+   comparison. Rather than extend that fixture or add a third clock-
+   freezing mechanism, the row's own `expires_at` column is set directly
+   to a past timestamp through the test's normal `db_session`, then
+   committed, before the follow-up message. No dependency, no
+   monkeypatching of `datetime.utcnow()` anywhere.
+2. **The table's own S25 bullets, not the Grupa 6 summary line, govern
+   whether S25 expects zero GPT calls.** The table's S25 entry lists four
+   bullets (new session_id, no state leak, no orphan row, test-controlled
+   clock) — none of them "zero GPT calls." Only S26's own entry states it
+   explicitly; the *summary table* at the end of the Grupa's own section
+   claims "0" GPT calls for the whole Grupa 6, which conflicts with what
+   was actually verified: the table's own literal S25 example ("marți"
+   sent to a now-contextless idle session) has no structural signal
+   `is_question_signal`/`is_booking_intent`/`is_medical_advice_request`/
+   greeting-detection would catch, and genuinely reaches the general
+   idle-phase GPT fallback — confirmed by scripting a real reply and
+   watching `call_count` become 1, not by assumption. Read the scenario's
+   own bullets as the binding spec (per "the table is the specification")
+   over a summary row that oversimplifies six scenarios into one number,
+   and asserted `call_count == 1` explicitly rather than silently
+   dropping the check.
+3. **"Niciun rând orfan lăsat în urmă" reads as "no leaked duplicate
+   rows," not "the expired row must already be deleted."** This task's
+   own prompt states D13 directly: retention (30 days) and session
+   usability (1 hour) are different mechanisms, and the assertion should
+   be about usability, not row existence. Read consistently with that:
+   the test asserts exactly two `ChatSession` rows exist after the
+   sequence (the original, still present, and the one new session) — not
+   that the original was deleted synchronously. Deletion is
+   `cleanup_expired()`'s own separate, periodic job (`main.py`'s hourly
+   loop), unrelated to a single chat turn.
+
+**Why.** Each of these is a case where the literal English/Romanian
+wording of a table bullet or task prose has more than one defensible
+reading, and an existing, already-settled piece of context (D13's own
+distinction, the table's own more specific per-scenario bullets over a
+summary row, Session 35's fixture having a documented, narrower purpose
+than "freeze all time-related things") resolves the ambiguity without
+guessing. This is the same posture D34/D37 already established for
+similar table-reading judgment calls.
+
+**Rejected.** Extending `freeze_today` to also cover `datetime.utcnow()`
+mid-lookup — would conflate two genuinely different clock questions
+(calendar day vs. session timestamp) inside one fixture for no benefit,
+since aging the row directly is simpler and needs no monkeypatching at
+all. Asserting zero GPT calls for S25 by choosing a *different* follow-up
+message than the table's own "marți" — would have avoided the discovery
+but weakened the test's fidelity to the table's literal, deliberately-
+chosen example (the same word that would have answered the old session's
+pending question). Asserting the old row is deleted — would contradict
+this task's own explicit D13 instruction and assert something no
+mechanism in this codebase does synchronously.
+
+**Revisit if.** A future task changes what `cleanup_expired()`'s trigger
+condition is (e.g., makes it run synchronously on every `get_or_create()`
+call instead of periodically) — at that point "no orphan row" could
+reasonably mean the old row IS gone immediately, and this test's own
+assertion (exactly two rows) would need updating to match. Also revisit
+if the Grupa 6 summary table in `docs/SCENARII-COMPORTAMENT.md` is
+corrected to match S25's own bullets (dropping the zero-GPT claim for
+S25 specifically) — at that point this decision's point 2 becomes a
+non-issue rather than a standing judgment call.
+
+---
+
+## D40 — T3e: S27 stopped and reported, not implemented — the double-booking guard doesn't work even when it fires, and genuine concurrency cannot be run cleanly through the harness as built
+
+**Decided.** No S27 test was written, kept, or committed. Three findings,
+investigated in this order, each raising the stakes on the last, backed
+by direct reproduction rather than inference at every step:
+
+1. **`.with_for_update()` never executes in any test.**
+   `appointment_service.py:55-56` guards the lock with `if "sqlite" not
+   in settings.DATABASE_URL`. `tests/conftest.py:19` sets
+   `os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///..."`
+   unconditionally at import time — this line runs for every test
+   session regardless of `FLOWZY_TEST_DB_BACKEND`, because `app.config`'s
+   `get_settings()` is a separate, `@lru_cache`d global that the
+   harness's `db_engine`/`FLOWZY_TEST_DB_BACKEND` machinery never
+   touches. Confirmed directly: `get_settings().DATABASE_URL` prints the
+   sqlite string even with `FLOWZY_TEST_DB_BACKEND=postgres` set.
+2. **Even with (1) fixed, the guard would still not prevent the race.**
+   `SELECT ... FOR UPDATE` locks rows a query *returns* — it provides no
+   serialization for a query that returns zero rows, which is exactly
+   the state of the world for the first booking of any given slot (the
+   scenario S27 itself is about). Proved directly against the real
+   Postgres container (`flowzy-pg`): a minimal, deterministic
+   reproduction — two genuinely concurrent sessions running the exact
+   SELECT-then-INSERT shape `create_appointment()` uses, with a
+   test-only delay forcing interleaving between the SELECT and the
+   INSERT (no application code touched) — created two rows for the
+   identical slot **in both configurations tested: with
+   `.with_for_update()` explicitly applied, and without it.** No unique
+   constraint on `(client_id, appointment_date, appointment_time)` exists
+   to catch the race a different way (checked `app/models/appointment.py`
+   directly — only a non-unique index).
+3. **The harness's `client` fixture cannot run two genuinely concurrent
+   HTTP requests as built.** It hands every request in a test the same
+   shared `AsyncSession` (`db_session`); two coroutines flushing it
+   concurrently raises `InvalidRequestError: Session is already
+   flushing`. A local, per-test `get_db` override (fresh session per
+   request from the already-available `db_engine` fixture) fixes that
+   specific crash, but the *full* `/api/chat` flow run concurrently even
+   with that fix either hung indefinitely (60s, not chased further) or
+   hit a separate, unrelated race in `usage_service.py`'s own per-period
+   counter table before reaching appointment creation at all.
+
+Given (1)+(2), no test asserting "exactly one appointment row created"
+could pass today without an application-code fix to the locking strategy
+itself — out of this task's declared scope. Given (3), even the
+alternative (write the test to the table's literal spec through the real
+HTTP flow, confirm it fails, delete it, report — T3a-T3e's own standing
+protocol for a confirmed defect) could not be executed to a clean,
+trustworthy result, since the harness itself cannot reliably run the
+scenario at all yet. The task's own explicit instruction for exactly
+this situation — "if genuine concurrency cannot be achieved through the
+harness as built, STOP and report rather than substituting a sequential
+approximation" — was followed to the letter.
+
+**Why.** Each investigation step was chosen to test the load-bearing
+assumption underneath the previous one, rather than stopping at the
+first plausible-looking explanation. Finding (1) alone would have
+suggested "just fix the `DATABASE_URL` check and S27 will work" — a
+small, tempting, *wrong* conclusion; only building the direct,
+deterministic reproduction in (2) revealed that fixing (1) would not
+actually make the guard work, which is the more important fact. Finding
+(3) was investigated last, once (1) and (2) already established that no
+version of S27 could pass regardless — worth documenting fully (a future
+task fixing (1)+(2) will need to solve (3) too) but not worth spending
+further time debugging the hang once it was clear the test couldn't pass
+either way.
+
+**Rejected.** Writing a test against the direct, service-level
+reproduction from (2) and calling it "S27" — would misrepresent the
+scenario as tested at the HTTP/chat.py level the table specifies (the
+same level every other scenario in this whole T3 family has been tested
+at), when it deliberately bypassed the layer that (3) proved doesn't
+work yet; exactly the "sequential approximation" / substitute-workaround
+the task warned against, just concurrent instead of sequential. Writing
+S27 as a sequential (non-concurrent) two-request test — would pass today
+regardless of whether the guard works at all (each request would see the
+other's already-committed row via the plain, lock-free existence check),
+proving nothing about the race condition — precisely the false-positive
+class D2 exists to prevent, named explicitly in this task's own prompt.
+Fixing the `DATABASE_URL` check as a "small, obviously correct" drive-by
+— explicitly out of scope ("do not fix application code"), and finding
+(2) shows it would not even be sufficient on its own, so it would have
+been a partial, misleading fix presented as if it solved the problem.
+Continuing to debug the concurrent-hang in (3) indefinitely — diminishing
+returns once (1)+(2) already made clear no S27 test could pass without
+an application fix regardless of the harness's concurrency behavior.
+
+**Revisit if.** A future task fixes the locking strategy — needs, at
+minimum, all three: (a) the dialect check reading the actual session/
+engine, not global `settings.DATABASE_URL`; (b) a mechanism that
+actually prevents an empty-result race (a unique DB constraint on
+`(client_id, appointment_date, appointment_time)` with `IntegrityError`
+handling is the simplest — Postgres's own uniqueness enforcement doesn't
+have the empty-result blind spot `FOR UPDATE` has; alternatively an
+advisory lock keyed on the slot, or `SERIALIZABLE` isolation with a
+retry loop); (c) probably a harness change making the `client` fixture's
+per-request session behavior the default, not a local per-test
+workaround, given ordinary concurrent traffic (not just this test) would
+hit the same shared-session problem if any endpoint is ever tested under
+genuine concurrency again. Once (a)-(c) exist, S27 should be written
+through the real HTTP flow, matching every other scenario in this
+family, not through the service-level shortcut used only to prove this
+decision's own claims.
+
+---
+
+## D41 — T3e.5: a partial unique index is the real double-booking guard, declared in both the migration and the model; `.with_for_update()` removed, not fixed; the `done`-phase reset reuses existing intent detection; the harness gets per-request sessions
+
+**Decided.** Six connected changes, all traced to Dobre's own explicit
+decision ("one slot, one appointment").
+
+1. **The constraint.** A partial unique index on `(client_id,
+   appointment_date, appointment_time) WHERE status != 'cancelled'` —
+   `appointment_date`/`appointment_time` are two separate columns
+   (`Date`/`Time`), confirmed by reading the model rather than assuming.
+   Scoped to `client_id` (today's single-resource-per-client model, one
+   shared calendar per business) — explicitly not designed ahead for
+   multi-resource scheduling (Business-tier, two dentists/two chairs
+   sharing one `client_id`); that needs its own schema (a resource/staff
+   column) and moves this constraint to `(client_id, resource, date,
+   time)` when it arrives, not a speculative widening now. Partial
+   (`WHERE status != 'cancelled'`) so a cancelled appointment doesn't
+   permanently block its own slot — the exact exclusion the pre-existing
+   existence-check query already applied, not a new rule.
+2. **Declared in both the migration and the ORM model.** Migration
+   `008_add_appt_slot_unique` for real deployments (Alembic-driven);
+   `Appointment.__table_args__` for every test database, since
+   `tests/conftest.py`'s and `tests/harness/conftest.py`'s `db_engine`
+   fixtures build schema via `Base.metadata.create_all()`, which reads
+   model metadata directly and never runs the Alembic chain at all. Found
+   this the hard way — the first genuinely-concurrent S27 run, after the
+   migration was already written, applied, and verified against real
+   Postgres, still produced two rows for the identical slot, because the
+   *test* database never had the constraint in the first place.
+3. **`.with_for_update()` removed, not fixed in place.** Session 36 (D40)
+   already proved directly against real Postgres that it cannot lock a
+   row that doesn't exist yet — exactly the double-booking case, since
+   the very first booking for any slot is a zero-rows query. A lock that
+   never fires for the case it exists for is worse than no lock, per the
+   task's own framing: it reads as protection in the code without being
+   any. Removing it (rather than just fixing the `settings.DATABASE_URL`
+   dialect check that gated it) also closes Defect 1(a) by deleting the
+   only code that read that check, not by patching it to read the right
+   thing — there was nothing else to preserve once the lock itself was
+   gone. The existence-check `SELECT` stays, unlocked, as a fast path
+   that avoids a doomed insert's side effects (calendar call, email) in
+   the ordinary, non-race case — it decides nothing on its own anymore.
+4. **`IntegrityError` scoped to a SAVEPOINT, not a plain
+   `session.rollback()`.** `create_appointment()`'s insert now runs
+   inside `async with self.db.begin_nested()`. The first version used a
+   bare `await self.db.rollback()` on catching `IntegrityError` — found,
+   while building S27 (the only way this path had ever actually run),
+   that this expires every object the *whole session* tracks, not just
+   the failed insert, and `AsyncSession` does not support the implicit
+   lazy-reload a sync `Session` performs on an expired attribute —
+   `client.bot_name`, read by unrelated code in `chat.py` a few lines
+   after `create_appointment()` returns, raised
+   `sqlalchemy.exc.MissingGreenlet`. A SAVEPOINT rolls back only the
+   failed insert; everything else the request already loaded stays
+   valid. Caught and fixed before this task's own report, not shipped
+   and patched later.
+5. **The loser gets `TIME_REQUESTED_TAKEN` with a real `nearest`, not
+   `APPOINTMENT_SLOT_JUST_BOOKED`.** Dobre's own instruction named the
+   message key specifically. Its template needs `{nearest}`, which
+   `create_appointment()` didn't have context to compute on its own —
+   `booking_state["day_slots"]` (already tracked throughout `chat.py`'s
+   flow for exactly this kind of nearest-slot suggestion, T0.6d) is now
+   threaded through `_apt_data`, and `_nearest_slot()` (imported from
+   `ai_service.py`, not reimplemented) computes it, excluding the exact
+   time that just lost the race. Falls back to
+   `APPOINTMENT_SLOT_JUST_BOOKED` only if no usable slot data was passed
+   (e.g. a caller that predates this change) rather than rendering a
+   template with a missing value.
+6. **`chat.py`'s `phase == "done"` check now runs `is_booking_intent()`
+   first**, falling through into the existing, unmodified idle-phase
+   intent-detection block on a match (local `phase = "idle"`) rather than
+   a second reset mechanism. `BOOKING_KEYWORDS_RO`/`EN` extended (`"mai
+   vreau"`/`"mai doresc"`/`"încă o programare"`, `"another one"`/`"one
+   more"`/`"another appointment"`) because the table's own "mai vreau
+   una" example matched none of the existing phrases — confirmed
+   directly before writing anything, the same kind of vocabulary-gap
+   discovery T3d.5's regex audit made for the schedule/services patterns.
+7. **The harness's `client` fixture issues a fresh session per request**,
+   matching production's own `get_db()` (commit-on-success, rollback-on-
+   exception, close) instead of reusing one shared session for every
+   request in a test — needed for S27 to run at all (Session 36 proved
+   the shared session corrupts under genuine concurrent use), and more
+   faithful to production besides.
+
+**Why.** Every one of these either directly implements Dobre's stated
+decision or was forced by actually trying to build and prove it, not
+guessed at. Point 4 in particular is worth naming as a methodology point:
+this task's own instruction to build a genuinely concurrent S27 test
+(not settle for a sequential approximation) is what surfaced a real bug
+in the fix's first draft that no amount of sequential testing could have
+found — the exact justification D2 already gave for requiring Postgres
+concurrency proof in the first place, now validated a second time on a
+completely different bug.
+
+**Rejected.** Keeping `.with_for_update()` "for defence in depth" even
+though it's proven not to fire for the case that matters — rejected per
+the task's own explicit framing (misleading protection is worse than
+none). Fixing the `DATABASE_URL` dialect check to read the live session
+instead of removing the lock — would have kept a mechanism proven
+structurally incapable of solving the problem it exists for; not worth
+preserving once (2) below made a real backstop necessary anyway.
+Rendering `APPOINTMENT_SLOT_JUST_BOOKED` for the `IntegrityError` case
+(simpler, needs no `nearest` computation) — Dobre's instruction named
+`TIME_REQUESTED_TAKEN` specifically. A second, parallel `is_booking_intent`-
+style check for the `done`-phase reset — the task explicitly asked to
+reuse the existing one; the vocabulary gap was a real, separate,
+necessary fix, not a reason to invent a second mechanism. A local,
+per-test-only `get_db` override for S27 instead of changing the shared
+`client` fixture — tried first (Session 36's own investigation), works,
+but leaves every *other* future concurrency-sensitive test to rediscover
+and re-solve the same shared-session corruption; fixing the fixture
+itself is the same cost, done once.
+
+**Revisit if.** Multi-resource scheduling (Business tier) is designed —
+this constraint moves to `(client_id, resource, appointment_date,
+appointment_time)`, a schema change with its own migration, not a
+reinterpretation of this one. The usage-counter serialization (Finding,
+this session) is fixed — at that point S27's test-only `monkeypatch`
+bypass of `check_rate_limit`/`increment_messages` should be reconsidered;
+it exists only because that separate bottleneck currently makes the
+appointment-level race untestable otherwise. Any future code catches an
+exception with a bare `session.rollback()` on a session that keeps being
+used afterward for objects loaded before the exception — check it against
+the `MissingGreenlet` finding this session filed before assuming a plain
+rollback is safe.
+
+---
+
 ## Template
 
 ```

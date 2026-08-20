@@ -321,14 +321,22 @@ typo de domeniu, tratată diferit).
 
 ---
 
-### S19 — Mesaj gol sau doar spații
+### S19 — Mesaj doar spații
 
-**Client:** `` sau `   `
+**Client:** `   `
 
 **Bot:** reîntreabă câmpul curent, fără să se plângă și fără să schimbe
 starea.
 
 **Wording:** EXISTĂ
+
+**Notă (corectată T3c.5, D36):** un mesaj complet gol (`""`) nu ajunge
+niciodată la logica de programare — `ChatRequest.message` are
+`Field(..., min_length=1)`, deci `POST /api/chat` cu `message=""` primește
+`422` de la validarea cererii, înainte ca `chat.py` să ruleze. Decizia lui
+Dobre: acesta e comportamentul corect, nu un defect — widget-ul nu trimite
+niciodată un mesaj gol, iar `422` e răspunsul potrivit pentru unul. Doar
+cazul „doar spații" face parte din acest scenariu.
 
 **Testul verifică:**
 - `awaiting_field` neschimbat

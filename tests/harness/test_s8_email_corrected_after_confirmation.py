@@ -16,6 +16,8 @@ check. Reproduced directly: already worked correctly before this session
 touched anything. No code change was needed for S8 itself; this test is
 the proof, written as part of the same task that fixed S7 and S10.
 """
+from datetime import date
+
 import pytest
 
 from app.messages import get_message
@@ -30,8 +32,10 @@ DAY_ENTRY = {
 
 @pytest.mark.api
 async def test_s8_email_corrected_after_confirmation_is_reconfirmed(
-    client, db_session, sample_client, calendar_fake, openai_fake, sent_emails
+    client, db_session, sample_client, calendar_fake, openai_fake, sent_emails, freeze_today
 ):
+    # T3d.5 (D38): see test_s1's own comment - same hardcoded DAY_ENTRY date.
+    freeze_today(date(2026, 8, 24))
     sample_client.service_durations = {"Tuns bărbați": 30}
     await db_session.commit()
     calendar_fake.set_slots_available(days=[DAY_ENTRY])

@@ -3,7 +3,7 @@ FlowzyAI v5.0 - Appointment Model
 Database model for appointments/bookings
 """
 
-from sqlalchemy import Column, Integer, String, DateTime, Date, Time, ForeignKey, Text, Enum, Index
+from sqlalchemy import Column, Integer, String, DateTime, Date, Time, ForeignKey, Text, Enum, Index, text
 from sqlalchemy.orm import relationship
 from datetime import datetime, date, time, timezone
 import enum
@@ -75,6 +75,23 @@ class Appointment(Base):
     __table_args__ = (
         Index('ix_apt_client_date', 'client_id', 'appointment_date'),
         Index('ix_apt_status_date', 'status', 'appointment_date'),
+        # T3e.5 (D41): one slot, one appointment - the real double-booking
+        # guard (migration 008_add_appt_slot_unique). Declared here too,
+        # not just in the migration, so tests/conftest.py's/tests/harness/
+        # conftest.py's Base.metadata.create_all() (which builds schema
+        # from these model definitions, not from the Alembic chain) also
+        # creates it - otherwise every test database would silently lack
+        # the one constraint this whole fix is about. Partial (WHERE
+        # status != 'cancelled') so a cancelled appointment doesn't
+        # permanently block its slot from being rebooked - the same
+        # exclusion the pre-existing existence-check query already
+        # applies, not a new rule invented here.
+        Index(
+            'uq_apt_active_slot', 'client_id', 'appointment_date', 'appointment_time',
+            unique=True,
+            postgresql_where=text("status != 'cancelled'"),
+            sqlite_where=text("status != 'cancelled'"),
+        ),
     )
     
     def __repr__(self):

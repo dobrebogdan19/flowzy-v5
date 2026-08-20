@@ -11,6 +11,8 @@ convention: this is exactly the case it describes - a test that needs to
 inspect every single turn, not just get through boilerplate to the one that
 matters.
 """
+from datetime import date
+
 import pytest
 from sqlalchemy import select
 
@@ -27,8 +29,12 @@ DAY_ENTRY = {
 
 @pytest.mark.api
 async def test_s1_clean_five_field_booking_every_turn_asserted(
-    client, db_session, sample_client, calendar_fake, openai_fake, sent_emails
+    client, db_session, sample_client, calendar_fake, openai_fake, sent_emails, freeze_today
 ):
+    # T3d.5 (D38): DAY_ENTRY's date is hardcoded - freeze "today" safely
+    # before it so create_appointment()'s real no-past-bookings guard
+    # doesn't reject it once the actual calendar catches up.
+    freeze_today(date(2026, 8, 24))
     sample_client.service_durations = {"Tuns bărbați": 30}
     await db_session.commit()
     calendar_fake.set_slots_available(days=[DAY_ENTRY])

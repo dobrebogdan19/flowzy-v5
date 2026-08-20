@@ -41,6 +41,23 @@ def _fake_calendar(monkeypatch, days=None):
     )
 
 
+def _freeze_today(monkeypatch, frozen: date):
+    """T3d.5 (D38): appointment_service.create_appointment()'s own
+    `if apt_date < date.today()` guard (appointment_service.py:44)
+    re-validates against the REAL machine clock at booking time,
+    independent of whatever date a test's own fixture data hardcodes -
+    same mechanism and same reasoning as
+    test_t06d_day_outcomes_and_wording.py's own `_freeze_today` helper
+    (not imported from there - that module's is private to it, and
+    duplicating four lines is cheaper than cross-file coupling for a
+    same-shape but independent need)."""
+    class _FixedDate(date):
+        @classmethod
+        def today(cls):
+            return frozen
+    monkeypatch.setattr("app.services.appointment_service.date", _FixedDate)
+
+
 async def _fetch_state(db_session, session_id) -> dict:
     result = await db_session.execute(
         select(ChatSession).where(ChatSession.session_id == session_id)
@@ -326,6 +343,10 @@ class TestD5ZeroGptCallsPreserved:
     async def test_full_clean_booking_and_a_mid_scheduling_email_correction_never_call_gpt(
         self, client, db_session, sample_client, monkeypatch
     ):
+        # T3d.5 (D38): the "2026-08-25" below is hardcoded - freeze "today"
+        # safely before it so create_appointment()'s real no-past-bookings
+        # guard doesn't reject it once the actual calendar catches up.
+        _freeze_today(monkeypatch, date(2026, 8, 24))
         sample_client.service_durations = {"Tuns bărbați": 30}
         await db_session.commit()
 

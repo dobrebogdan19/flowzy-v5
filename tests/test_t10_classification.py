@@ -119,6 +119,41 @@ class TestClassifyQuestionTopic:
         \\bprogram\\b must not match inside it."""
         assert classify_question_topic("câte zile durează o programare?") != "schedule"
 
+    # ─── T3d.5 (S21, D38): Romanian definite-article/plural forms ─────────
+
+    @pytest.mark.unit
+    def test_schedule_question_definite_article_program(self):
+        """'programul' (definite article) - S21's own table example, missed
+        by the pre-fix \\bprogram\\b."""
+        assert classify_question_topic("care e programul?") == "schedule"
+
+    @pytest.mark.unit
+    def test_schedule_question_definite_article_orar(self):
+        assert classify_question_topic("care e orarul?") == "schedule"
+
+    @pytest.mark.unit
+    def test_schedule_question_plural_forms(self):
+        assert classify_question_topic("care sunt programele voastre?") == "schedule"
+        assert classify_question_topic("care sunt orarele voastre?") == "schedule"
+
+    @pytest.mark.unit
+    def test_schedule_booking_verbs_still_not_misclassified(self):
+        """The widened pattern must still exclude the whole booking-verb
+        family sharing the same 'program' root - not just the one
+        substring case the pre-existing test above already covers."""
+        assert classify_question_topic("vreau să mă programez") != "schedule"
+        assert classify_question_topic("m-ați programat corect?") != "schedule"
+
+    @pytest.mark.unit
+    def test_services_question_definite_article(self):
+        """'serviciile' (definite plural) - the same blind spot as S21's
+        schedule regex, found during T3d.5's own audit (D38)."""
+        assert classify_question_topic("care sunt serviciile voastre?") == "services"
+
+    @pytest.mark.unit
+    def test_services_question_tratamente_definite_article(self):
+        assert classify_question_topic("care sunt tratamentele oferite?") == "services"
+
 
 class TestContainsObscenity:
     @pytest.mark.unit

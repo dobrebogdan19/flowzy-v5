@@ -15,6 +15,7 @@ port 5433). See BACKEND-STATE.md's Current position for the one-paragraph
 summary and D29 for why SQLite is the default.
 """
 import os
+from datetime import date
 
 import pytest
 import pytest_asyncio
@@ -113,16 +114,45 @@ async def client(db_session, db_engine, monkeypatch):
     both Depends(get_db) and the handful of call sites that bypass it via a
     direct `app.database.AsyncSessionLocal` import through this test's own
     engine) - reimplemented here, against the harness's own db_engine,
-    rather than modifying the shared fixture."""
+    rather than modifying the shared fixture.
+
+    T3e.5 (D41): `override_get_db` hands out a FRESH session per request
+    (via `_test_sessionmaker`, built once, called fresh each time - same
+    shape as the AsyncSessionLocal bypass sites below, and as production's
+    own get_db(), app/database.py), commits on success and rolls back on
+    exception, exactly like production. It used to `yield db_session` - the
+    SAME session object for every request in a test - which works for
+    sequential turns (each request finishes, including its own flush, before
+    the next begins) but corrupts under two genuinely concurrent requests:
+    SQLAlchemy's AsyncSession is not safe for concurrent use from two
+    coroutines at once (`InvalidRequestError: Session is already flushing`,
+    found investigating S27, T3e/Session 36). Per-request sessions fixed
+    that AND made this fixture more faithful to how a real deployment
+    actually behaves - not a testing-only accommodation.
+
+    `db_session` itself is untouched and still available to every test for
+    its own setup/assertions (`sample_client.foo = ...`, `convo.
+    booking_state(db_session)`) - a separate session against the same
+    `db_engine`/database, so committed writes from a request's own fresh
+    session are visible to it exactly as they would be to any other
+    real client reading the same database.
+    """
+    _test_sessionmaker = async_sessionmaker(
+        db_engine, class_=AsyncSession, expire_on_commit=False
+    )
+
     async def override_get_db():
-        yield db_session
+        async with _test_sessionmaker() as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
 
     app.dependency_overrides[get_db] = override_get_db
 
     import app.database as _db_module
-    _test_sessionmaker = async_sessionmaker(
-        db_engine, class_=AsyncSession, expire_on_commit=False
-    )
     monkeypatch.setattr(_db_module, "AsyncSessionLocal", _test_sessionmaker)
 
     transport = ASGITransport(app=app)
@@ -146,6 +176,34 @@ def openai_fake(monkeypatch) -> OpenAIFake:
     ai = get_ai_service()
     monkeypatch.setattr(ai, "client", fake)
     return fake
+
+
+@pytest.fixture
+def freeze_today(monkeypatch):
+    """T3d.5 (D38, opt-in - not autouse). Returns a callable that freezes
+    date.today() to a fixed date, for both app.services.ai_service and
+    app.services.appointment_service - each independently imports `date`
+    from `datetime`, and appointment_service.create_appointment()'s own
+    `if apt_date < date.today()` guard re-validates against the REAL
+    machine clock at booking time regardless of what date a test's fixture
+    data hardcodes. A harness test that books a hardcoded future date
+    without freezing this stays green only until the real calendar catches
+    up to that date - exactly what broke TestAfterBookingPhone (Session 34
+    Finding, fixed in test_t06d_day_outcomes_and_wording.py, D38). Opt-in
+    rather than autouse: most harness tests never complete a booking (or
+    use calendar_fake data without comparing it to a real "today" at all),
+    and S13/S14 specifically test day-outcome behavior *relative to* the
+    real clock (DAY_IN_THE_PAST, DAY_OUTSIDE_WINDOW) - forcing a frozen
+    clock on every harness test would risk changing what "past"/"beyond
+    window" means for exactly the tests built to prove those outcomes."""
+    def _freeze(frozen: date):
+        class _FixedDate(date):
+            @classmethod
+            def today(cls):
+                return frozen
+        monkeypatch.setattr("app.services.ai_service.date", _FixedDate)
+        monkeypatch.setattr("app.services.appointment_service.date", _FixedDate)
+    return _freeze
 
 
 @pytest.fixture
