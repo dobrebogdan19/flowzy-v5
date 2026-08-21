@@ -2,6 +2,7 @@
   "client_id": "demo_starter_ro",
   "business_name": "Salon Demo FlowzyAI",
   "business_type": "beauty",
+  "vertical": "beauty",
   "bot_name": "Asistenta AI",
   "plan": "starter",
   "slot_duration_minutes": 60,

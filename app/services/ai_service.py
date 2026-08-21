@@ -32,6 +32,11 @@ BOOKING_KEYWORDS_RO = [
     # first is already done) carries no other booking word at all — the
     # table's own S26 example matched none of the phrases above.
     "mai vreau", "mai doresc", "inca o programare", "încă o programare",
+    # D42: S22a's own table example ("... aș vrea să vin la voi") carries no
+    # other booking word either — same vocabulary-gap situation D41 already
+    # found and fixed the same way (confirmed directly before adding: none
+    # of the phrases above are a substring of it).
+    "as vrea sa vin", "aș vrea să vin",
 ]
 BOOKING_KEYWORDS_EN = [
     "appointment", "book", "schedule", "available", "slot",
@@ -1493,6 +1498,88 @@ def is_medical_advice_request(message: str) -> bool:
     if words & _MEDICAL_SYMPTOM_WORDS:
         return True
     return any(phrase in norm for phrase in _MEDICAL_ADVICE_PHRASES)
+
+
+# ─── D42: professional-advice deflection (S22) ──────────────────────────────
+# D23's guardrail above is symptom-vocabulary-based and was built for medical
+# clinics; it does not (and should not) generalize to "mi s-a stricat
+# ambreiajul, e grav?" from an auto-service client, or "ce clauză să pun în
+# contract?" from a notary. See BACKEND-DECISIONS.md D42: the client's
+# `vertical` decides whether D23 applies (health verticals only, fail-safe
+# default when the field is missing); every vertical, including health,
+# additionally gets this general deflection for a request that is shaped
+# like "give me a professional recommendation" regardless of subject matter.
+
+# Non-health verticals are an explicit allowlist, not a guess: anything not
+# named here — including a missing/None vertical — is treated as
+# health-sensitive, so D23 keeps firing for it. This is the fail-safe
+# direction D23 itself already argues for a missed deflection over a false
+# one (BACKEND-DECISIONS.md D23's "Consequence" section).
+_NON_HEALTH_VERTICALS = frozenset([
+    "auto", "automotive", "notary", "legal",
+    "real_estate", "beauty", "aesthetics", "saas",
+])
+
+
+def is_health_vertical(vertical: Optional[str]) -> bool:
+    """
+    True unless `vertical` is one of the explicitly known non-health values.
+    A missing/None vertical, or an unrecognized one, fails safe toward
+    health-sensitive — see D42.
+    """
+    if not vertical:
+        return True
+    return vertical.strip().lower() not in _NON_HEALTH_VERTICALS
+
+
+# Structural "asking for a professional recommendation" patterns — the noun
+# varies (a molar, a clutch, a contract clause), the shape doesn't, so this
+# is keyed by language rather than by subject-matter vocabulary. Keyed the
+# same way app/messages.py keys its own wording table, so a future language
+# (Dobre expects German clients eventually) is filling in one more dict
+# entry, not untangling logic (D42).
+_ADVICE_REQUEST_PHRASES: Dict[str, list] = {
+    "ro": [
+        "e grav", "e periculos",
+        "ce recomandati", "ce recomanzi", "ce mi-ati recomanda",
+        "ce parere aveti", "ce parere ai",
+        "credeti ca merita", "meritata sa", "merita sa",
+        "voi ce ziceti", "ce ziceti",
+    ],
+    "en": [
+        "is it serious", "is this serious", "is it dangerous",
+        "what do you recommend", "what would you recommend",
+        "your opinion", "what's your opinion",
+        "is it worth it", "is it worth", "worth fixing",
+        "do you think it's worth", "what do you think",
+    ],
+}
+
+# The most common shape of all ("what should I do" / "ce să fac") is a small
+# grammatical construction, not a fixed vocabulary item — captured as its own
+# narrow, bounded pattern (0-2 words between the interrogative and the
+# subjunctive/modal particle) rather than one more literal string per
+# domain, per D42's own "structural, not vocabulary-per-domain" mandate.
+_RECOMMENDATION_SHAPE_RE: Dict[str, "re.Pattern"] = {
+    "ro": re.compile(r'\bce\b(?:\s+\w+){0,2}\s+sa\b'),
+    "en": re.compile(r"\bwhat\b(?:\s+\w+){0,3}\s+should\s+i\b"),
+}
+
+
+def is_professional_advice_request(message: str) -> bool:
+    """
+    Python-only, zero-GPT structural detector for "asking the business to
+    make a professional judgment call" — e.g. "e grav?"/"ce recomandați?"/
+    "merită să...?"/"ce ar trebui să fac?". Checks every language's table
+    together, same as is_medical_advice_request() above, since a message's
+    own language isn't guaranteed to match the client's configured one.
+    See BACKEND-DECISIONS.md D42.
+    """
+    norm = _strip_diacritics(message)
+    for phrases in _ADVICE_REQUEST_PHRASES.values():
+        if any(p in norm for p in phrases):
+            return True
+    return any(rx.search(norm) for rx in _RECOMMENDATION_SHAPE_RE.values())
 
 
 # ─── T0.6f Wording 2: repeated-greeting detector ────────────────────────────

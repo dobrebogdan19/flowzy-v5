@@ -2,6 +2,7 @@
   "client_id": "demo_professional_en",
   "business_name": "Demo Dental Practice FlowzyAI",
   "business_type": "dental",
+  "vertical": "dental",
   "bot_name": "AI Assistant",
   "plan": "professional",
   "slot_duration_minutes": 30,

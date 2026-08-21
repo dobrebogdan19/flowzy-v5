@@ -64,6 +64,7 @@ class ClientService:
             client_id=client_data["client_id"],
             business_name=client_data.get("business_name", "Business"),
             business_type=client_data.get("business_type", "general"),
+            vertical=client_data.get("vertical"),
             bot_name=client_data.get("bot_name", "Asistent"),
             plan=client_data.get("plan", "starter"),
             active=client_data.get("active", True),
@@ -162,6 +163,7 @@ class ClientService:
                     updates = {
                         "business_name": config.get("business_name", existing.business_name),
                         "business_type": config.get("business_type", existing.business_type),
+                        "vertical": config.get("vertical", existing.vertical),
                         "bot_name": config.get("bot_name", existing.bot_name),
                         "plan": config.get("plan", existing.plan),
                         "active": config.get("active", existing.active),

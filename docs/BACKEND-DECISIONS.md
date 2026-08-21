@@ -1927,6 +1927,155 @@ rollback is safe.
 
 ---
 
+## D42 — T3f (S22): the `vertical` field, its fail-safe default, structural (not vocabulary) detection, the per-language table, and ordering against D23
+
+**Decided.** Six connected pieces, all dictated by Dobre's four numbered
+decisions in the task prompt, plus judgment calls on mechanism.
+
+1. **The `vertical` field.** `Client.vertical` (nullable `String(50)`,
+   migration `009_add_vertical_to_clients`), wired through
+   `Client.from_config_dict()` and `ClientService.create_client()`/
+   `sync_from_folders()`. Read all 8 `clients/` folders' `service_durations`/
+   `knowledge.txt` before assigning anything, per the task's own
+   instruction: `demo_professional`/`demo_professional_en`/
+   `demo_professional_ro` → `dental`; `derma_clinic` → `dermatology`
+   (a medical specialty diagnosing skin conditions — kept health-sensitive,
+   not folded into "aesthetics"); `demo_starter` → `real_estate`;
+   `demo_starter_en`/`demo_starter_ro` → `beauty`; `dobre_starter` → `saas`.
+   None of the 8 real folders is actually an auto-service shop, notary, or
+   physiotherapy clinic — the task's own "SomehowAI sells to..." framing
+   describes the target market, not today's roster; cross-vertical and
+   sub-case tests instead mutate `sample_client.vertical` directly
+   (`"auto"`, `"notary"`), the same pattern already used for
+   `service_durations` (D34/D37's own "synthesize in the fixture, don't
+   force a matrix against folders that don't model it" precedent).
+2. **Fail-safe default, as an allowlist, not a missing-key check alone.**
+   `is_health_vertical()` (`app/services/ai_service.py`) treats anything
+   NOT in `_NON_HEALTH_VERTICALS` (`auto`, `automotive`, `notary`, `legal`,
+   `real_estate`, `beauty`, `aesthetics`, `saas`) as health-sensitive —
+   including a missing/`None` vertical AND an unrecognized/typo'd one.
+   Reasoning follows D23's own: a missed medical deflection is a clinic's
+   bot practising medicine without a licence; a false one costs an
+   awkward reply the customer continues past. An allowlist of known-safe
+   values (rather than a blocklist of known-unsafe ones) means a client
+   onboarded with a vertical nobody has seen yet also fails safe, not just
+   one onboarded with no vertical at all.
+3. **Structural detection, deliberately bounded.**
+   `is_professional_advice_request()` is a phrase list
+   (`_ADVICE_REQUEST_PHRASES`: "e grav"/"e periculos"/"ce recomandați"/
+   "credeți că merită"/English equivalents) plus one narrow regex
+   (`_RECOMMENDATION_SHAPE_RE`) for the "ce ___ să ___" / "what should I
+   ___" grammatical shape, allowing 0-2 words between the interrogative
+   and the subjunctive/modal particle. The regex is what catches the
+   table's own 22c example ("ce clauză să pun în contract?"), which
+   matches none of the fixed phrases literally — hardcoding "clauză" or
+   "contract" would defeat the whole point of a vertical-neutral detector.
+   Deliberately NOT an unbounded `ce.*sa` scan: traced a real collision
+   before writing it — a plain scheduling reply like "la ce oră să vin?"
+   would falsely match an unbounded version, misrouting a genuine
+   time-related turn into a professional-advice deflection. The 0-2-word
+   bound was chosen specifically to admit the table's own example while
+   keeping the match tight around the interrogative.
+4. **Per-language table structure, no German content.** Both
+   `_ADVICE_REQUEST_PHRASES` and `_RECOMMENDATION_SHAPE_RE` are dicts keyed
+   by language code, the same shape `app/messages.py` already uses for its
+   own wording table — a future German client is one more dict entry, not
+   untangled logic. Checked every language's list together regardless of
+   the client's configured language, same reasoning `is_medical_advice_
+   request()` already uses (D23): a message's own language isn't guaranteed
+   to match the client's setting.
+5. **Ordering: D23 first, the new check second, at all three of D23's
+   call sites — not two.** Read `chat.py` directly rather than trusting
+   the task prompt's own "both GPT call sites" framing for where D23
+   runs — accurate when D23 was designed (Session 15), but T0.6f/D25
+   (Session 16) later added a third: SC2's own scheduling-phase question
+   branch (`chat.py` ~line 1177), which also calls
+   `is_medical_advice_request()` directly and was never renamed to say
+   "three" anywhere. Wired the new check at all three: SC2, the T0.10
+   classifier block (22a/22b distinguished by the pre-existing
+   `_fresh_booking_start` flag — no new flag invented), and the
+   general/idle path (22c). D23 checked first at every site, gated by
+   `is_health_vertical(client.vertical)`; the new check runs unconditionally
+   right after, for every vertical including health — this is why a
+   genuine symptom question against a health-vertical client (S23) is
+   unaffected: D23 catches it first and returns before the new check ever
+   runs, while the identical "e grav?" against a non-health-vertical
+   client (D23 skipped for that vertical entirely) falls through to the
+   new general deflection — fixing Session 34's collision.
+6. **22a's field prompt is computed, not hardcoded — verified, not
+   assumed.** The table's own 22a wording ends "...Hai să vă facem o
+   programare. Pentru ce serviciu?" but the stored `ADVICE_DEFLECTION_
+   FRESH_BOOKING` key stops after "programare." — the actual follow-up is
+   always `_cls_field_prompt()`'s live render (or, at the SC2 site, the
+   existing `build_final_confirmation_message()` re-render). Built a
+   dedicated test proving this matters: when the same message that
+   triggers 22a also names a real configured service, the service is
+   committed that same turn and the rendered follow-up is `ASK_NAME`, not
+   `ASK_SERVICE` — a hardcoded "Pentru ce serviciu?" would have been wrong
+   in that case.
+7. **`BOOKING_KEYWORDS_RO` vocabulary gap, same pattern as D41.** The
+   table's own 22a example ("... aș vrea să vin la voi") matched none of
+   the existing `is_booking_intent()` phrases (`"vreau să vin"` requires
+   "vreau", not "aș vrea") — confirmed directly before adding anything,
+   the identical situation D41 found for S26's "mai vreau una". Added
+   `"as vrea sa vin"` / `"aș vrea să vin"`.
+
+**Why.** Every mechanism choice traces to one of the task's four numbered
+decisions or to a concrete collision/gap found by reading the code
+directly rather than assuming the task prompt's own framing was complete
+(points 5 and 7 both came from that kind of check). The allowlist shape
+in point 2 and the bounded regex in point 3 are the two places a more
+naive implementation was tempting and wrong: a blocklist misses unknown
+verticals, and an unbounded grammatical regex reclassifies genuine
+scheduling turns.
+
+**Rejected.** A blocklist of known-unsafe verticals instead of an
+allowlist of known-safe ones (point 2) — fails open for any vertical
+nobody has typed in yet, the opposite of the fail-safe direction D23
+itself argues for. An unbounded "ce...sa..." regex (point 3) — a real,
+traced collision with plain scheduling replies, not a hypothetical one.
+A single phrase-only detector with no structural regex at all — would
+have missed the table's own 22c example entirely, defeating decision 3's
+explicit "structural, not vocabulary-per-domain" mandate. Hardcoding
+22a's approved "Pentru ce serviciu?" tail literally — proven wrong by
+this session's own second 22a test. Wiring the new check at only the two
+sites D23's own decision entry names — would have left SC2's
+scheduling-phase question branch (a real, reachable site) unguarded by
+the new deflection while still gated by D23 for health verticals,
+producing an inconsistent guard between three structurally-identical
+call sites. Onboarding a real auto-service or notary client into
+`clients/` to give the cross-vertical tests a "real" fixture — no such
+client exists today; mutating `sample_client.vertical` directly is the
+same fixture-synthesis pattern D34/D37 already established rather than
+fabricating a business that isn't onboarded.
+
+**Consequence.** `TestD5ZeroGptCallsPreserved` re-verified passing,
+traced by hand: none of its 8 clean-booking turns contains any
+`_ADVICE_REQUEST_PHRASES` entry, and none contains the word "ce" (which
+both the RO phrase set's shape-based entries and `_RECOMMENDATION_
+SHAPE_RE`'s RO pattern require), so none of them newly escalates or
+newly short-circuits through the new check. No pre-existing D23 test
+needed updating — `sample_client` (the fixture every existing D23 test
+uses) has no `vertical` set by default, so it fails safe to
+health-sensitive automatically, exactly reproducing pre-session behavior
+for every test that didn't explicitly opt a client into a non-health
+vertical this session.
+
+**Revisit if.** A future client's vertical is genuinely ambiguous between
+health and non-health (e.g. a physiotherapy or med-spa/aesthetics clinic
+that does both cosmetic and clinical work) — today's allowlist treats
+"aesthetics" as clean non-health and anything else as health-sensitive by
+default; a mixed-practice client would need its own product decision, not
+a code guess. Also revisit if a real auto-service or notary client is
+ever onboarded — at that point the cross-vertical tests built against a
+mutated `sample_client` should be re-pointed at the real folder, the same
+way D29/D30's own `two_tenant_clients` fixture uses real folder config
+where one exists. And revisit `_RECOMMENDATION_SHAPE_RE`'s 0-2-word bound
+if a future table example needs a longer gap between "ce"/"what" and the
+modal particle than this session's examples required.
+
+---
+
 ## Template
 
 ```

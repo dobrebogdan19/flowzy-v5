@@ -2,6 +2,7 @@
   "client_id": "demo_professional_ro",
   "business_name": "DentPlus Clinic",
   "business_type": "dental",
+  "vertical": "dental",
   "bot_name": "Ana",
   "plan": "professional",
   "active": true,

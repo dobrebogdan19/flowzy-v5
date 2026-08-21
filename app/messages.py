@@ -293,6 +293,30 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "en": "I cannot give medical advice. For any health concern, please call {phone} and speak with a doctor.",
     },
 
+    # ── D42: professional-advice deflection (S22), all verticals. Distinct
+    #    from MEDICAL_ADVICE_DEFLECTION above — that one is symptom-specific
+    #    and vertical-gated (health only); these three fire for any client
+    #    asking the bot to make a professional judgment call it isn't
+    #    qualified to make (a clutch, a contract clause, a molar). The fixed
+    #    sentence ends where the approved wording's own follow-up field
+    #    question would begin — the actual next field is rendered by the
+    #    same generate_booking_message()/build_final_confirmation_message()
+    #    call every other classifier branch already uses, not hardcoded here,
+    #    since it isn't always "service" (see D42). ──
+
+    "ADVICE_DEFLECTION_FRESH_BOOKING": {
+        "ro": "Nu pot să vă spun eu cât de grav e — asta vede un specialist la fața locului. Hai să vă facem o programare.",
+        "en": "I can't tell you how serious it is — a specialist needs to see it in person. Let's get you booked in.",
+    },
+    "ADVICE_DEFLECTION_MIDFLOW": {
+        "ro": "Nu pot să vă dau o părere despre asta. Vă spune specialistul când veniți.",
+        "en": "I can't give you an opinion on that. The specialist will tell you when you come in.",
+    },
+    "ADVICE_DEFLECTION_STANDALONE": {
+        "ro": "Asta nu pot să vă spun eu — e nevoie de un specialist. Vă pot face o programare, sau ne puteți suna la {phone}.",
+        "en": "I can't advise on that — you need a specialist. I can book you an appointment, or you can call us at {phone}.",
+    },
+
     # ── T0.6f Wording 2: a repeated greeting mid-conversation (no booking in
     #    progress) must not echo the same greeting sentence verbatim. ──
 

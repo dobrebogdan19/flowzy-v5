@@ -34,6 +34,12 @@ class Client(Base):
     business_name = Column(String(255), nullable=False)
     business_type = Column(String(50), default="general")
     bot_name = Column(String(100), default="Asistent")
+
+    # D42: which guardrail applies to this client's professional-advice
+    # deflection (S22). A missing/None value fails safe to health-sensitive
+    # (D23's medical guardrail keeps running) — see
+    # app/services/ai_service.py::is_health_vertical().
+    vertical = Column(String(50), nullable=True)
     
     # Plan
     plan = Column(String(20), default="starter", index=True)  # starter, professional, business
@@ -141,6 +147,7 @@ class Client(Base):
             client_id=client_id,
             business_name=config.get("business_name", "Business"),
             business_type=config.get("business_type", "general"),
+            vertical=config.get("vertical"),
             bot_name=config.get("bot_name", "Asistent"),
             plan=config.get("plan", "starter"),
             active=config.get("active", True),

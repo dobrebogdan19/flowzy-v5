@@ -9,7 +9,12 @@ Append. Do not rewrite history. Do not delete entries.
 
 ## Current position
 
-**Active task:** none — **T3e.5 is done, Session 37.** Both defects T3e
+**Active task:** none — **T3f (S22, professional-advice deflection) is
+done, Session 38.** The last open scenario in the 27-scenario table is
+now green. **T3 (the whole scenario-table approval gate) moves to done**
+— S1-S27, all 27, pass. See D42 and Session 38's log entry.
+
+**Previously: T3e.5 is done, Session 37.** Both defects T3e
 found are fixed. S26 and S27 both pass, S27 for real on Postgres via
 genuine concurrency.
 
@@ -1008,15 +1013,26 @@ known-red failures byte-identical to Session 30's.
 (proof + S1-S15 + S10-multi). Every later task's "no new failures
 introduced" (BACKEND.md §8) is now measured against **2 failed, 532
 passed, 3 skipped, 0 xfailed.**
+**Baseline moved again, Session 38 (T3f, S22).** `test_s22_professional_advice_deflection.py`
+adds 36 new tests (10 unit-level on the two new D42 helpers, 26 API-level
+across 22a/22b/22c, the cross-vertical pair, and the unchanged-D23 check).
+`pytest -q`, run after: **`2 failed, 591 passed, 4 skipped, 0 xfailed`**
+(555 + 36). Both known-red failures diffed byte-for-byte against Session
+37's (`KeyError: 'message'`, the same `X-RateLimit-Limit` assertion) —
+unchanged. `FLOWZY_TEST_DB_BACKEND=postgres pytest tests/harness -q` →
+`71 passed`. Every later task's "no new failures introduced" (BACKEND.md
+§8) is now measured against **2 failed, 591 passed, 4 skipped, 0 xfailed.**
+
 **Blocked on:** nothing for T0, T0.5, T0.6, T0.6b, T0.6c, T0.6d, T0.6e,
-T0.6f, T0.7, T0.10, T1a, T1, T2, T2.5, T3a, T3a.5 or T3b (all done). T1.5
-(structural follow-on unifying the *control flow* that produced the
-divergent-wording duplication T0.6d's text unification addressed) remains
-gated behind T1 — T1 is now done, so T1.5 is unblocked on that front (still
-not started). T3 (the remaining 12-scenario behaviour table, its own
-approval gate) is the only open item in this family — Grupa 1 (T2), Grupa 2
-(T3a) and Grupa 3 (T3b) are all done; Grupa 4 (S16-S19) and Grupa 5
-(S20-S24) remain, plus S25-S27.
+T0.6f, T0.7, T0.10, T1a, T1, T2, T2.5, T3a, T3a.5, T3b, T3c, T3c.5, T3d,
+T3d.5, T3e, T3e.5 or T3f (all done). T1.5 (structural follow-on unifying
+the *control flow* that produced the divergent-wording duplication
+T0.6d's text unification addressed) remains gated behind T1 — T1 is now
+done, so T1.5 is unblocked on that front (still not started). **T3 (the
+27-scenario behaviour table, its own approval gate) is done** — every
+Grupa (1-6) and S22 are green; the only remaining question is whether
+Dobre wants to formally close the approval gate now or treat something
+else as still outstanding.
 
 **T0 — done.** Migration 007 has been run against the **local dev database
 only** (`alembic current` → `007_add_api_key_to_clients (head)`, verified
@@ -1061,7 +1077,8 @@ verification repeated there before this is truly done end-to-end.
 | T3d.5 | done | Session 35 (added + done) | Fixed the two real defects T3d exposed (S22 deliberately excluded — new behaviour, own task): (1) `_SCHEDULE_QUESTION_RE`/`_SERVICES_QUESTION_RE` widened for Romanian definite-article/plural forms (`\bprogram(?:ul|e|ele)?\b` etc.) without colliding with the booking-verb family sharing the same root; audited every other RO classification pattern, none else needed fixing; (2) `TestAfterBookingPhone` fixed with a frozen clock (extended the existing `_freeze_today()` helper to also patch `appointment_service.date`, not just `ai_service.date`); swept the whole suite and found + fixed 6 more fragile tests sharing the same hardcoded `"2026-08-25"`, all now using a new opt-in `freeze_today` fixture (`tests/harness/conftest.py`); (3) SC2's question-answering branch widened to any question, not just date-bearing ones — one gate change, same firing order, same three-way D20 boundary, same confirmation re-render. S21 and S24 written again and pass; 6 new unit tests prove the widened regexes. Zero regressions — full suite back to exactly the 2 original known-red failures. See D38 |
 | T3e | done (S25 Session 36; S26/S27 fixed in T3e.5) | Session 36 (added, S25 done, S26/S27 found as defects), Session 37 (T3e.5 fixed both) | Grupa 6 (S25-S27, session/repeat/double-booking): S25 (session expiry, row aged directly, no leaked state, exactly 2 rows) passed unchanged — `tests/harness/test_s25_session_expires_mid_booking.py`. S26 (repeat booking) was a new defect — `chat.py`'s `phase == "done"` blocked every message unconditionally, including "mai vreau una"; **fixed in T3e.5**. S27 (Postgres double-booking) was never written in Session 36 — stopped and reported per that task's own explicit instruction, after finding (1) `.with_for_update()` never executes in any test context, (2) even fixed, `SELECT ... FOR UPDATE` cannot lock a nonexistent row — proved directly against real Postgres that the guard doesn't prevent the race with or without the lock applied, and (3) the harness's shared-`AsyncSession` `client` fixture cannot run genuine concurrent HTTP requests without corrupting or hanging; **all three fixed in T3e.5** (unique constraint, harness per-request sessions). See D39, D40, D41, the Findings, and Session 36/37's log entries |
 | T3e.5 | done | Session 37 (added + done) | Fixed both real defects T3e exposed. (1) Double-booking: migration `008_add_appt_slot_unique` — partial unique index `(client_id, appointment_date, appointment_time) WHERE status != 'cancelled'`, declared in both the migration and `Appointment.__table_args__` (the latter needed for `Base.metadata.create_all()`-based test schemas to have it at all); `.with_for_update()` removed (proved it cannot lock a nonexistent row, D40); `create_appointment()`'s insert now runs inside a SAVEPOINT (`begin_nested()`), catching `IntegrityError` and returning `TIME_REQUESTED_TAKEN` with a real computed `nearest` — a plain `session.rollback()` was tried first and found to expire unrelated session objects, crashing `chat.py`'s own later `client.bot_name` read (`MissingGreenlet`), fixed by scoping the rollback to the savepoint instead. (2) S26: `chat.py`'s `phase == "done"` check now runs `is_booking_intent()` first and falls through to the existing idle-phase reset on a match — `BOOKING_KEYWORDS_RO`/`EN` extended ("mai vreau" etc.) since the table's own "mai vreau una" example matched none of the existing phrases. Harness: `tests/harness/`'s `client` fixture now issues a fresh DB session per request (matching production's `get_db()`), enabling genuine concurrent requests — all 32 pre-existing harness tests pass unchanged. S26 and S27 (real Postgres concurrency, `.postgres_only`) both written and pass; S27 skips cleanly on SQLite. Two further Findings filed, not fixed: the usage-counter non-atomicity (Session 4's own Finding, now reproduced as a full request-serialization bottleneck) and the `AsyncSession.rollback()`-expires-everything sharp edge. Zero regressions — full suite at the 2 original known-red failures. See D41 |
-| T3 | not started | — | approval gate on the full scenario table; T3a (Grupa 2, S5-S10), T3b (Grupa 3, S11-S15), T3c (Grupa 4, S16-S19), T3d (Grupa 5, S20-S21/S23-S24), T3e (Grupa 6, S25-S27) all done — S1-S21, S23-S27 (26 of 27 scenarios) green; only S22 (professional advice, new behaviour, its own task) remains open in the whole 27-scenario table |
+| T3f | done | Session 38 (added + done) | Built S22 (professional advice deflection, docs/SCENARII-COMPORTAMENT.md), the last open scenario in the whole table. New `vertical` field on `Client` (migration 009) decides whether D23's medical guardrail applies (health verticals only; missing/unrecognized fails safe to health-sensitive); every vertical additionally gets a new, structural "asking for a recommendation" detector (`is_professional_advice_request()`, per-language phrase table + a bounded "ce...să..." shape regex) wired at all three sites D23's guardrail already runs at (SC2's scheduling-phase question branch, the T0.10 classifier block, the general/idle path), ordered after D23 so a health-vertical symptom message is never double-caught. Three new wordings (`ADVICE_DEFLECTION_FRESH_BOOKING`/`_MIDFLOW`/`_STANDALONE`). Fixed Session 34's collision (an auto-service client's "e grav?" no longer gets the medical deflection). `BOOKING_KEYWORDS_RO` extended for S22a's own table example, same vocabulary-gap pattern as D41. 8/8 client config folders read and assigned a `vertical` value (dental x3, dermatology, beauty x2, real_estate, saas — none of the 8 real folders is actually auto/notary/physio, so cross-vertical tests mutate `sample_client.vertical` directly, per D34/D37's own "no real client, synthesize in the fixture" precedent). See D42 |
+| T3 | **done** | Session 38 (T3f closed the last scenario) | approval gate on the full 27-scenario table; T3a (Grupa 2, S5-S10), T3b (Grupa 3, S11-S15), T3c (Grupa 4, S16-S19), T3d (Grupa 5, S20-S21/S23-S24), T3e (Grupa 6, S25-S27), T3f (S22) all done — **27 of 27 scenarios green** |
 | T4 | not started | — | |
 | T5 | not started | — | approval gate on quota boundary behaviour |
 | T6 | not started | — | approval gate on failure surfacing mechanism |
@@ -6748,4 +6765,158 @@ similar site is touched," as this session left it. Whether Grupa 6 being
 fully done (S25-S27 all green) plus only S22 remaining across the whole
 27-scenario table means T3's own approval gate is ready to close, or
 whether Dobre wants S22 done first.
+```
+
+### Session 38 — 2026-08-21 — T3f (S22)
+Did: Built S22 (professional advice deflection), the last open scenario
+in the 27-scenario table, per the task's four numbered decisions.
+
+**Read all 8 client folders first**, per the task's own instruction,
+before assigning anything. None of the 8 real `clients/` folders is
+actually an auto-service shop, notary, or physiotherapy clinic — the
+task's own framing (SomehowAI selling to those verticals) describes the
+product's target market, not today's roster. Assigned by reading each
+folder's `service_durations`/`knowledge.txt`:
+
+| Folder | `business_type` (existing) | `vertical` (new) | Why |
+|---|---|---|---|
+| `demo_professional` | dental | `dental` | knowledge.txt: "Clinica Dentară", dental price list |
+| `demo_professional_en` | dental | `dental` | knowledge.txt: dental practice, root canal/crown/implant services |
+| `demo_professional_ro` | dental | `dental` | DentPlus Clinic, same dental service catalog |
+| `derma_clinic` | dermatology | `dermatology` | knowledge.txt: "clinică dermatologică", "dermatologi" (doctors) — a medical specialty diagnosing skin conditions, not cosmetic-only; kept health-sensitive (not in `_NON_HEALTH_VERTICALS`), distinct from "aesthetics" |
+| `demo_starter` | real_estate | `real_estate` | Casa Ta Imobiliare — property sales/rental, no bodily-treatment content at all |
+| `demo_starter_en` | beauty | `beauty` | Demo Beauty Salon — hair/nail/beauty treatments, matches the task's own "aesthetics clinics" example of a non-health vertical |
+| `demo_starter_ro` | beauty | `beauty` | Salon Demo — same, Romanian |
+| `dobre_starter` | SaaS / Chatbot Platform | `saas` | FlowzyAI's own demo/marketing bot — no booking flow, no bodily subject matter at all |
+
+Since no real folder models auto/notary, the cross-vertical and
+sub-case tests mutate `sample_client.vertical` directly (`"auto"`,
+`"notary"`) — the same pattern the harness already uses for
+`service_durations` (D34/D37 already established: synthesize a vertical
+in the fixture rather than force a 3x3 matrix against real folders that
+don't have it).
+
+**Decision 1 (vertical decides which guard) + ordering.** Added
+`Client.vertical` (nullable `String(50)`, migration
+`009_add_vertical_to_clients`), wired through `Client.from_config_dict()`
+and `ClientService.create_client()`/`sync_from_folders()`. Ordering
+chosen: D23 (medical, vertical-gated via `is_health_vertical()`) is
+checked first at all three sites it already runs at; the new
+`is_professional_advice_request()` check runs immediately after, checked
+for every vertical including health. This is why a health-vertical
+client's genuine symptom question ("mă doare măseaua ... e grav?") still
+gets D23's own deflection unchanged (S23, re-tested) — D23 catches it
+before the new check ever runs — while the same "e grav?" against an
+auto-service client (D23 skipped entirely for that vertical) falls
+through to the new general deflection instead, fixing Session 34's
+collision.
+
+**Decision 2 (fail-safe default).** `is_health_vertical()` treats a
+missing/None vertical, or any value not in the explicit
+`_NON_HEALTH_VERTICALS` allowlist (`auto`, `automotive`, `notary`,
+`legal`, `real_estate`, `beauty`, `aesthetics`, `saas`), as
+health-sensitive. This means an unrecognized/typo'd vertical also fails
+safe, not just a wholly absent key — a stricter reading of "fail safe"
+than a literal missing-key check alone would give.
+
+**Decision 3 (structural detection).** `is_professional_advice_request()`
+(`app/services/ai_service.py`) is a phrase list (`_ADVICE_REQUEST_PHRASES`,
+"e grav"/"e periculos"/"ce recomandați"/"credeți că merită"/English
+equivalents) plus one bounded regex for the "ce ___ să ___" /
+"what should I ___" grammatical shape (0-2 words between the
+interrogative and the subjunctive/modal particle) — this is what catches
+the table's own 22c example ("ce clauză să pun în contract?"), which
+none of the fixed phrases match literally, without hardcoding a
+per-domain word ("clauză"/"contract"). Deliberately did NOT use an
+unbounded `ce.*sa` regex — traced a real collision risk first (a plain
+scheduling reply like "la ce oră să vin?" would falsely match) and chose
+the 0-2-word bound specifically to avoid it.
+
+**Decision 4 (per-language table).** Both `_ADVICE_REQUEST_PHRASES` and
+`_RECOMMENDATION_SHAPE_RE` are dicts keyed by language code (`"ro"`,
+`"en"`), the same shape `app/messages.py` already uses — adding German
+later is one more dict entry per structure, not new logic. No German
+content was added (not asked for this session).
+
+**Wording.** Three new `app/messages.py` keys:
+`ADVICE_DEFLECTION_FRESH_BOOKING` (22a), `ADVICE_DEFLECTION_MIDFLOW`
+(22b), `ADVICE_DEFLECTION_STANDALONE` (22c, `{phone}`). 22a's fixed
+sentence deliberately stops at "Hai să vă facem o programare." rather
+than including the table's own literal "Pentru ce serviciu?" tail — the
+task asked to verify that's really the next field, and it isn't always:
+built a second test (`test_s22a_field_prompt_is_computed_not_hardcoded`)
+where the same message also names a real configured service, and the
+rendered follow-up is `ASK_NAME`, not `ASK_SERVICE`. The actual follow-up
+is always `_cls_field_prompt()`'s live render (or, for the SC2 site, the
+existing `build_final_confirmation_message()` re-render), never a
+literal.
+
+**Where it goes.** All three of D23's actual call sites, not two — read
+the code directly rather than trusting the task prompt's own "both GPT
+call sites" framing (accurate when D23 was designed, but T0.6f/D25 later
+added a third: SC2's own scheduling-phase question branch, which also
+calls `is_medical_advice_request()`). Wired at all three: SC2
+(`chat.py`, ~line 1177), the T0.10 classifier block (~line 1521, 22a/22b
+distinguished by the pre-existing `_fresh_booking_start` flag), and the
+general/idle path (~line 1799, 22c). Flagged as a Finding: the task's own
+framing undercounts the guardrail's real call-site count by one — worth
+correcting in D23's own entry or its docstring the next time that area
+is touched.
+
+**BOOKING_KEYWORDS_RO vocabulary gap (D41 precedent).** The table's own
+22a example ("... aș vrea să vin la voi") doesn't match any existing
+`is_booking_intent()` phrase (`vreau să vin` requires "vreau", not "aș
+vrea") — confirmed directly before adding, same situation D41 already
+found and fixed for S26's "mai vreau una". Added `"as vrea sa vin"` /
+`"aș vrea să vin"`.
+
+Did not: touch `chat.py`'s control flow beyond the three additive call
+sites (no restructuring, per T1.5's own gate). Did not weaken D23 in any
+way — its own vocabulary, its own tests, its own call-site behavior for
+a health-vertical client are all byte-identical to before this session.
+Did not add German wording — only the table structure that makes adding
+it later a data change, not a logic change, per the task's explicit
+instruction not to.
+
+Verified, per the task's own list: `pytest -q` → `2 failed, 591 passed,
+4 skipped, 0 xfailed`. Arithmetic: 555 (T3e.5 baseline) + 36 (new S22
+test file) = 591. Both known-red failures diffed line-for-line against
+Session 37's — `KeyError: 'message'` at the same assertion,
+`X-RateLimit-Limit` header assertion failing the same way — unchanged.
+`FLOWZY_TEST_DB_BACKEND=postgres pytest tests/harness -q` (container
+`flowzy-pg`) → `71 passed` (35 prior + 36 new). Migration chain verified
+reaching head on both a fresh Postgres 16 database (`flowzy_migration_check`,
+created and dropped for the check) and a fresh copy of local dev SQLite
+(8 clients, unaffected, `vertical` column present and NULL for all
+pre-existing rows). `TestD5ZeroGptCallsPreserved` re-run directly
+(passes) and traced by hand: none of its 8 literal turns ("vreau o
+programare" / "Tuns bărbați" / "Ion Popescu" / "ion.gresit@test.ro" /
+"marți" / "10:00" / "am gresit, e ion.corect@test.ro" / "da") contain any
+`_ADVICE_REQUEST_PHRASES` entry or match `_RECOMMENDATION_SHAPE_RE` (no
+turn contains the word "ce", which both the RO phrase list's shape-based
+entries and the RO regex require) — none of them newly escalate or newly
+short-circuit through the new check. `git status --short` confirms
+`app/models/client.py`, `app/services/ai_service.py`,
+`app/services/client_service.py`, `app/routers/chat.py`,
+`app/messages.py`, the 8 `clients/*/config.json` folders (one key each,
+verified via a JSON-validity check on all 8 after editing), the new
+migration file, the new test file, and `docs/` changed — no other file.
+
+Updated `docs/BACKEND-STATE.md` (this entry; Current position; Task
+status — T3f added, **T3 moved to done**; baseline moved to 591 passed /
+4 skipped) and `docs/BACKEND-DECISIONS.md` (D42: the `vertical` field and
+its per-folder values, the fail-safe default and its allowlist shape, the
+structural-not-vocabulary detection approach and why the "ce...să..."
+regex is bounded, the per-language table structure, the three-site
+ordering against D23, the `BOOKING_KEYWORDS_RO` vocabulary-gap fix, and a
+"Revisit if" line for a future non-health vertical this session didn't
+anticipate).
+
+Open questions: whether Dobre wants a real auto-service or notary client
+onboarded (a genuine `clients/` folder, not just a fixture mutation) now
+that the vertical mechanism exists to support one. Whether D23's own
+entry should be updated to say "three call sites," not "both," now that
+this session found and used the third one. Whether the 27-of-27 green
+scenario table means T3's approval gate can close formally, or whether
+Dobre wants a final end-to-end read-through first.
 ```

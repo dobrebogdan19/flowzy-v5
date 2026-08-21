@@ -2,6 +2,7 @@
     "client_id": "demo_starter",
     "business_name": "Casa Ta Imobiliare",
     "business_type": "real_estate",
+    "vertical": "real_estate",
     "bot_name": "Alex",
     "plan": "starter",
     "active": true,

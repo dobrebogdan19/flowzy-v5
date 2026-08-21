@@ -2,6 +2,7 @@
     "client_id": "dobre_starter",
     "business_name": "FlowzyAI",
     "business_type": "SaaS / Chatbot Platform",
+    "vertical": "saas",
     "bot_name": "FlowzyBot",
     "plan": "starter",
     "language": "ro",

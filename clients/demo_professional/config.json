@@ -2,6 +2,7 @@
     "client_id": "demo_professional",
     "business_name": "Clinica Dentară Dr. Popescu",
     "business_type": "dental",
+    "vertical": "dental",
     "bot_name": "Ana",
     "plan": "professional",
     "active": true,

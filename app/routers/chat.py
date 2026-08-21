@@ -41,6 +41,7 @@ from app.services.ai_service import (
     _has_date_signal, resolve_day_outcome, build_day_outcome_message,
     build_final_confirmation_message, _parse_hhmm, is_medical_advice_request,
     match_disambiguation_reply, is_structurally_invalid_name, is_greeting_message,
+    is_health_vertical, is_professional_advice_request,
 )
 from app.messages import get_message
 
@@ -1174,9 +1175,14 @@ async def chat(
                 # else escalates to GPT once — then re-show the
                 # confirmation exactly as it already was.
                 _sc2q_lang = "en" if language == "en" else "ro"
-                if is_medical_advice_request(request.message):
+                if is_health_vertical(client.vertical) and is_medical_advice_request(request.message):
                     _sc2q_phone = (client.contact or {}).get("phone", "")
                     _sc2q_answer = get_message("MEDICAL_ADVICE_DEFLECTION", _sc2q_lang).format(phone=_sc2q_phone)
+                elif is_professional_advice_request(request.message):
+                    # D42: mid-booking (S22b shape) - deflect, then the
+                    # unchanged confirmation re-render below stands in for
+                    # the pending-field re-ask every other branch here uses.
+                    _sc2q_answer = get_message("ADVICE_DEFLECTION_MIDFLOW", _sc2q_lang)
                 else:
                     _sc2q_topic = classify_question_topic(request.message)
                     if _sc2q_topic == "services":
@@ -1512,7 +1518,7 @@ async def chat(
             # plain field answer either. This is a new pre-check ahead of
             # D20's step 0 — it does not reorder or remove any of D20's five
             # existing steps.
-            if is_medical_advice_request(msg):
+            if is_health_vertical(client.vertical) and is_medical_advice_request(msg):
                 _med_phone = (client.contact or {}).get("phone", "")
                 _med_msg = get_message("MEDICAL_ADVICE_DEFLECTION", _cls_lang).format(phone=_med_phone)
                 _med_field_q = _cls_field_prompt()
@@ -1523,6 +1529,34 @@ async def chat(
                 await client_svc.update_last_activity(client_id)
                 _diag(f"[CLASSIFY] MEDICAL_ADVICE → Python msg, NO GPT: {_med_reply[:80]!r}")
                 return ChatResponse(success=True, message=_med_reply, session_id=session_id, bot_name=client.bot_name)
+
+            # D42 (S22): professional-advice deflection - every vertical,
+            # checked right after D23 so a health-vertical symptom message
+            # (caught above) never double-fires this too. 22a: this same
+            # message also just started the booking (_fresh_booking_start) -
+            # the field prompt below is whatever field is ACTUALLY pending
+            # (may not be "service" - the message can also have named a
+            # real configured service), never a hardcoded re-ask. 22b: the
+            # booking was already in progress - shorter deflection, same
+            # pending-field re-ask pattern every other branch here uses.
+            if is_professional_advice_request(msg):
+                _adv_key = "ADVICE_DEFLECTION_FRESH_BOOKING" if _fresh_booking_start else "ADVICE_DEFLECTION_MIDFLOW"
+                _adv_msg = get_message(_adv_key, _cls_lang)
+                if booking_state.get("phase") == "collecting":
+                    if not booking_state.get("service"):    booking_state["awaiting_field"] = "service"
+                    elif not booking_state.get("name"):     booking_state["awaiting_field"] = "name"
+                    elif not booking_state.get("email"):    booking_state["awaiting_field"] = "email"
+                    elif not booking_state.get("day"):      booking_state["awaiting_field"] = "day"
+                    elif not booking_state.get("time"):     booking_state["awaiting_field"] = "time"
+                    else:                                    booking_state["awaiting_field"] = None
+                _adv_field_q = _cls_field_prompt()
+                _adv_reply = f"{_adv_msg} {_adv_field_q}" if _adv_field_q else _adv_msg
+                _adv_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+                await session_svc.save_messages(session_id, request.message, _adv_reply, booking_state=_adv_clean)
+                await usage_svc.increment_messages(client_id)
+                await client_svc.update_last_activity(client_id)
+                _diag(f"[CLASSIFY] ADVICE_REQUEST → Python msg, NO GPT: {_adv_reply[:80]!r}")
+                return ChatResponse(success=True, message=_adv_reply, session_id=session_id, bot_name=client.bot_name)
 
             _has_question = is_question_signal(msg, language)
 
@@ -1762,7 +1796,7 @@ async def chat(
         # reaches the classifier block above (which already guards its own
         # GPT escalation the same way). No pending field exists on this path
         # to re-ask, so the deflection is returned alone.
-        if is_medical_advice_request(request.message):
+        if is_health_vertical(client.vertical) and is_medical_advice_request(request.message):
             _med2_lang = "en" if language == "en" else "ro"
             _med2_phone = (client.contact or {}).get("phone", "")
             _med2_msg = get_message("MEDICAL_ADVICE_DEFLECTION", _med2_lang).format(phone=_med2_phone)
@@ -1772,6 +1806,23 @@ async def chat(
             await client_svc.update_last_activity(client_id)
             _diag(f"[MEDICAL_ADVICE] general path → Python msg, NO GPT: {_med2_msg[:80]!r}")
             return ChatResponse(success=True, message=_med2_msg, session_id=session_id, bot_name=client.bot_name)
+
+        # D42 (S22c): professional-advice deflection, standalone - no booking
+        # in progress on this path (Starter clients, or a Professional
+        # client still in idle phase), so both exits are offered: book, or
+        # call. Checked after D23 above, same reasoning as the classifier
+        # block's own ordering (a health-vertical symptom message is caught
+        # there first and never reaches this check).
+        if is_professional_advice_request(request.message):
+            _adv2_lang = "en" if language == "en" else "ro"
+            _adv2_phone = (client.contact or {}).get("phone", "")
+            _adv2_msg = get_message("ADVICE_DEFLECTION_STANDALONE", _adv2_lang).format(phone=_adv2_phone)
+            _adv2_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+            await session_svc.save_messages(session_id, request.message, _adv2_msg, booking_state=_adv2_clean)
+            await usage_svc.increment_messages(client_id)
+            await client_svc.update_last_activity(client_id)
+            _diag(f"[ADVICE_REQUEST] general path → Python msg, NO GPT: {_adv2_msg[:80]!r}")
+            return ChatResponse(success=True, message=_adv2_msg, session_id=session_id, bot_name=client.bot_name)
 
         # T0.6f Wording 2: a repeated greeting mid-conversation (no booking in
         # progress) must not echo the same greeting sentence a second time —

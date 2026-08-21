@@ -2,6 +2,7 @@
     "client_id": "derma_clinic",
     "business_name": "DermaClinic Pro",
     "business_type": "dermatology",
+    "vertical": "dermatology",
     "bot_name": "Dr. Mihaela",
     "plan": "professional",
     "active": true,
