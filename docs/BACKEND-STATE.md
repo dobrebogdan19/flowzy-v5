@@ -9,12 +9,37 @@ Append. Do not rewrite history. Do not delete entries.
 
 ## Current position
 
-**Active task:** none — **T3f (S22, professional-advice deflection) is
+**Active task:** none — **T4.5 (close the three T4 route-inventory gaps)
+is done, Session 40.** `POST /api/appointments/{id}/cancel` and
+`.../complete` now require `verify_client_key` (D1's dependency, same
+global-admin-key override), closing the one gap that mattered — no
+credential of any kind was needed before. Every route taking a `client_id`
+now rejects a malformed one (a NUL byte, whitespace, `/`, quotes, etc.)
+with 404 before touching the database, via a new shared
+`validate_client_id_shape()` (`app/auth.py`) — closes the Postgres-only
+500 T4 found. `GET /demo/{client_id}` added to the deliberately-public
+list with a one-line reason (Gap 2, documentation only, code unchanged).
+Verified safe before writing code: `static/widget.js` never calls
+cancel/complete, so no STOP condition triggered. See D44 and Session 40's
+log entry.
+
+**Previously: T4 (isolation proven over HTTP) is done,
+Session 39.** 7 new test files in `tests/harness/` (`test_t4_1` through
+`test_t4_7`, 95 tests), all against real `clients/` folder-loaded tenants.
+Route inventory (this file, below) read from the routers directly — no
+cross-tenant leak found. Two Findings filed for routes with weaker-than-
+expected auth (cancel/complete's pre-existing lack of any credential
+requirement, `GET /demo/{client_id}`'s undocumented-but-consistent public
+status) and one Postgres-only input-validation Finding (a `client_id`
+containing a NUL byte 500s on Postgres, not SQLite) — **all three closed
+by T4.5, Session 40.** See D43 and Session 39's log entry.
+
+**Before that: T3f (S22, professional-advice deflection) is
 done, Session 38.** The last open scenario in the 27-scenario table is
 now green. **T3 (the whole scenario-table approval gate) moves to done**
 — S1-S27, all 27, pass. See D42 and Session 38's log entry.
 
-**Previously: T3e.5 is done, Session 37.** Both defects T3e
+**Earlier still: T3e.5 is done, Session 37.** Both defects T3e
 found are fixed. S26 and S27 both pass, S27 for real on Postgres via
 genuine concurrency.
 
@@ -1079,7 +1104,8 @@ verification repeated there before this is truly done end-to-end.
 | T3e.5 | done | Session 37 (added + done) | Fixed both real defects T3e exposed. (1) Double-booking: migration `008_add_appt_slot_unique` — partial unique index `(client_id, appointment_date, appointment_time) WHERE status != 'cancelled'`, declared in both the migration and `Appointment.__table_args__` (the latter needed for `Base.metadata.create_all()`-based test schemas to have it at all); `.with_for_update()` removed (proved it cannot lock a nonexistent row, D40); `create_appointment()`'s insert now runs inside a SAVEPOINT (`begin_nested()`), catching `IntegrityError` and returning `TIME_REQUESTED_TAKEN` with a real computed `nearest` — a plain `session.rollback()` was tried first and found to expire unrelated session objects, crashing `chat.py`'s own later `client.bot_name` read (`MissingGreenlet`), fixed by scoping the rollback to the savepoint instead. (2) S26: `chat.py`'s `phase == "done"` check now runs `is_booking_intent()` first and falls through to the existing idle-phase reset on a match — `BOOKING_KEYWORDS_RO`/`EN` extended ("mai vreau" etc.) since the table's own "mai vreau una" example matched none of the existing phrases. Harness: `tests/harness/`'s `client` fixture now issues a fresh DB session per request (matching production's `get_db()`), enabling genuine concurrent requests — all 32 pre-existing harness tests pass unchanged. S26 and S27 (real Postgres concurrency, `.postgres_only`) both written and pass; S27 skips cleanly on SQLite. Two further Findings filed, not fixed: the usage-counter non-atomicity (Session 4's own Finding, now reproduced as a full request-serialization bottleneck) and the `AsyncSession.rollback()`-expires-everything sharp edge. Zero regressions — full suite at the 2 original known-red failures. See D41 |
 | T3f | done | Session 38 (added + done) | Built S22 (professional advice deflection, docs/SCENARII-COMPORTAMENT.md), the last open scenario in the whole table. New `vertical` field on `Client` (migration 009) decides whether D23's medical guardrail applies (health verticals only; missing/unrecognized fails safe to health-sensitive); every vertical additionally gets a new, structural "asking for a recommendation" detector (`is_professional_advice_request()`, per-language phrase table + a bounded "ce...să..." shape regex) wired at all three sites D23's guardrail already runs at (SC2's scheduling-phase question branch, the T0.10 classifier block, the general/idle path), ordered after D23 so a health-vertical symptom message is never double-caught. Three new wordings (`ADVICE_DEFLECTION_FRESH_BOOKING`/`_MIDFLOW`/`_STANDALONE`). Fixed Session 34's collision (an auto-service client's "e grav?" no longer gets the medical deflection). `BOOKING_KEYWORDS_RO` extended for S22a's own table example, same vocabulary-gap pattern as D41. 8/8 client config folders read and assigned a `vertical` value (dental x3, dermatology, beauty x2, real_estate, saas — none of the 8 real folders is actually auto/notary/physio, so cross-vertical tests mutate `sample_client.vertical` directly, per D34/D37's own "no real client, synthesize in the fixture" precedent). See D42 |
 | T3 | **done** | Session 38 (T3f closed the last scenario) | approval gate on the full 27-scenario table; T3a (Grupa 2, S5-S10), T3b (Grupa 3, S11-S15), T3c (Grupa 4, S16-S19), T3d (Grupa 5, S20-S21/S23-S24), T3e (Grupa 6, S25-S27), T3f (S22) all done — **27 of 27 scenarios green** |
-| T4 | not started | — | |
+| T4 | done | Session 39 (added + done) | Isolation proven over HTTP: 7 new test files in `tests/harness/` (`test_t4_1`..`test_t4_7`, 95 tests), all against real `clients/` folder configs (`two_tenant_clients` + `demo_professional_en_client`). Route inventory (below) found no cross-tenant leak; two Findings filed (cancel/complete's pre-existing no-auth, `GET /demo/{client_id}` undocumented-public) and one Postgres-only input-validation Finding (NUL-byte `client_id`). All three closed by T4.5. See D43 and Session 39's log entry |
+| T4.5 | done | Session 40 (added + done) | Closed all three T4 Findings: `verify_client_key` added to cancel/complete (Gap 1, D44), `validate_client_id_shape()` (`app/auth.py`) added to every route taking a `client_id` — 404 instead of 500 on a malformed value, on both backends (Gap 3), `GET /demo/{client_id}` added to the deliberately-public list with a one-line reason (Gap 2). No browser caller of cancel/complete exists (`static/widget.js` grepped directly) — safe to add auth, no STOP triggered. 23 new tests (`test_t45_1_cancel_complete_auth.py`, `test_t45_2_client_id_shape_validation.py`) plus 2 net new in `test_t4_5_...py` (NUL byte folded back into its normal sweep); `test_t4_4_cross_tenant_every_route.py::TestCrossTenantCancelComplete` updated to send a real key, per the regression rule — it was encoding the now-closed gap. See D44 and Session 40's log entry |
 | T5 | not started | — | approval gate on quota boundary behaviour |
 | T6 | not started | — | approval gate on failure surfacing mechanism |
 | T7 | not started | — | approval gate on retention periods; produces the legal numbers. Scope expanded per D13: must implement/enforce 30-day `ChatSession` retention, not just propose it |
@@ -2378,6 +2404,90 @@ why it matters.
   `app/` the next time a similar exception-handling site is touched, in
   case any of them are reachable from a code path that keeps using
   other objects from the same session afterward.
+
+- 2026-08-21, T4 (Session 39): **`POST /api/appointments/{id}/cancel` and
+  `.../complete` have no authentication dependency at all** — not
+  `verify_client_key`, not `verify_admin_key`, confirmed by reading
+  `app/routers/appointments.py` directly. Anyone who knows a `client_id`
+  (public by design, D1) and an `appointment_id` (`APT-{8 hex}`, not
+  secret — it's returned to the customer in their own booking confirmation)
+  can cancel or complete that appointment with zero credential. The
+  cross-tenant *boundary* is still real and enforced (D15's 404 for a
+  mismatched `client_id`) — this is a same-tenant authorization gap, not a
+  cross-tenant leak. Traced before filing: `BACKEND-ROADMAP.md`'s T0 entry
+  says explicitly, in its own "Out of scope" list, *"the existing
+  cross-tenant guard on cancel/complete — add alongside, never replace"* —
+  a conscious, recorded decision at T0 time, not an oversight. Not fixed
+  here (T4 is a test-writing task; adding auth to a mutation route is an
+  application-behavior change needing its own task and Dobre's decision).
+  See D43. **RESOLVED, Session 40 (T4.5):** `verify_client_key` added to
+  both routes, same global-admin-key override as the GET endpoints. See
+  D44 and `tests/harness/test_t45_1_cancel_complete_auth.py`.
+- 2026-08-21, T4 (Session 39): **`GET /demo/{client_id}` (`main.py`) has no
+  authentication and was not named in T0's "deliberately public" pair**
+  (`POST /api/chat/{client_id}`, `GET /api/widget-config/{client_id}`).
+  Read its body directly: it only returns `business_name`/`bot_name`/
+  `bot_avatar`/`primary_color` — the same class of already-public data
+  `widget-config` serves unauthenticated, for the same D1 reasoning
+  (`client_id` is a public embed-page slug). Not a new exposure; worth
+  naming explicitly the next time "deliberately public routes" is written
+  down anywhere. **RESOLVED (documented), Session 40 (T4.5):** added to
+  the Route inventory table below as deliberately public, with this same
+  reason. Code unchanged — nothing was actually broken here. See D44.
+- 2026-08-21, T4 (Session 39): **A `client_id` containing an embedded NUL
+  byte 500s on Postgres, not on SQLite.** `Client.client_id == client_id`
+  is a plain parameterized query on both backends, but Postgres's UTF8
+  wire-protocol validation rejects a NUL byte before the query runs
+  (`asyncpg.exceptions.CharacterNotInRepertoireError`), while SQLite's TEXT
+  affinity accepts it silently (a safe 404, same as any unknown id). In a
+  real gunicorn/uvicorn deployment this reaches `main.py`'s
+  `@app.exception_handler(Exception)` and renders a generic JSON 500 — a
+  real "no input may 500" miss on Postgres specifically, same class as D2's
+  `.with_for_update()` (SQLite silently permits what Postgres rejects). Not
+  fixed — would mean validating `client_id` shape at the router boundary,
+  an application-behavior change outside this task's scope. Reproduced and
+  asserted directly, per-backend, in
+  `tests/harness/test_t4_5_hostile_client_id_values.py::test_null_byte_client_id_is_a_backend_dependent_finding`.
+  See D43. **RESOLVED, Session 40 (T4.5):** `validate_client_id_shape()`
+  (`app/auth.py`) added to every route taking a `client_id`, applied
+  before any DB query runs — now a uniform 404 on both backends. The
+  dedicated Finding test above was folded back into
+  `test_t4_5_hostile_client_id_values.py`'s ordinary sweep (it's no longer
+  a special case); the full per-route/per-backend proof lives in
+  `tests/harness/test_t45_2_client_id_shape_validation.py`. See D44.
+
+## Route inventory (T4, Session 39 — auth/shape updated T4.5, Session 40)
+
+Read directly from `app/routers/*.py` and `main.py` — not inferred. `client_id`?
+column is whether the route takes one; Deliberate? records whether the current
+auth level was a traced, on-purpose decision (with a pointer) or is a Finding
+above. "Shape validated" = `app/auth.py::validate_client_id_shape()` (D44,
+T4.5) rejects a malformed `client_id` (outside `^[a-zA-Z0-9_-]+$` — a NUL
+byte, whitespace, `/`, quotes, etc.) with 404 before any DB query runs, on
+every route below that takes a `client_id` — applied directly as a
+`Depends()` on the routes that don't already go through `verify_client_key`,
+and inside `verify_client_key()` itself (first thing, before its own query)
+for the ones that do.
+
+| Route | `client_id`? | Auth today | Shape validated | Deliberate? |
+|---|---|---|---|---|
+| `GET /` | no | none | n/a | yes — status page |
+| `GET /health`, `/health/detailed`, `/health/ready`, `/health/live` | no | none | n/a | yes — ops probes, no tenant data |
+| `POST /api/chat/{client_id}` | yes | none | yes (D44) | yes — T0 roadmap's own out-of-scope line |
+| `GET /api/widget-config/{client_id}` | yes | none | yes (D44) | yes — same line |
+| `GET /api/clients` | no | `verify_admin_key` | n/a | yes |
+| `GET /api/clients/{client_id}` | yes | `verify_admin_key` | yes (D44) | yes |
+| `GET /api/usage/{client_id}` | yes | `verify_admin_key` | yes (D44) | yes (D16) |
+| `POST /api/sync-clients` | no | `verify_admin_key` | n/a | yes |
+| `GET /api/validate/{client_id}` | yes | `verify_admin_key` | yes (D44) | yes |
+| `GET /api/appointments/{client_id}`, `/today`, `/upcoming` | yes | `verify_client_key` | yes (D44, inside the dependency) | yes (D1) |
+| `POST /api/appointments/{appointment_id}/cancel` | yes (query param) | `verify_client_key` (D44) | yes (D44, inside the dependency) | yes — was `none` until T4.5/D44 closed the Finding; see D44 |
+| `POST /api/appointments/{appointment_id}/complete` | yes (query param) | `verify_client_key` (D44) | yes (D44, inside the dependency) | same as cancel |
+| `GET /widget.js` | no | none | n/a | yes — static asset |
+| `GET /demo/{client_id}` | yes | none | yes — own pre-existing inline regex, `main.py:156`, untouched | yes (D44) — added to this list; same public data class as widget-config, used as a client-facing demo/preview page for the embeddable widget |
+| `GET /privacy-policy`, `/terms-of-service` | no | none | n/a | yes — static legal pages |
+| `GET /gdpr/data-export/{client_id}` | yes | `verify_admin_key` | yes (D44) | yes |
+| `DELETE /gdpr/delete-customer/{client_id}/{email}` | yes | `verify_admin_key` | yes (D44) | yes |
 
 ## Ideas parked
 
@@ -6920,3 +7030,227 @@ this session found and used the third one. Whether the 27-of-27 green
 scenario table means T3's approval gate can close formally, or whether
 Dobre wants a final end-to-end read-through first.
 ```
+
+### Session 39 — 2026-08-21 — T4 (isolation proven over HTTP)
+Did: Built the full route inventory first, per the task's own "REPORT
+BEFORE WRITING" instruction — read every router (`app/routers/*.py`) and
+`main.py` directly, not from memory. No cross-tenant leak found. Two
+routes came back with weaker auth than the task's own framing implied
+(cancel/complete: zero credential requirement at all; `GET
+/demo/{client_id}`: public, undocumented) — traced both against
+`BACKEND-ROADMAP.md`/`app/` directly before concluding neither is new:
+cancel/complete's gap is T0's own recorded scope decision ("add alongside,
+never replace" the existing cross-tenant guard), and `/demo/{client_id}`
+exposes only the same already-public data class `widget-config` does.
+Filed both as Findings rather than stopping the session, per the
+distinction the task itself draws between a cross-tenant leak (would stop
+the session) and everything else (Finding, keep going).
+
+Wrote 7 new test files in `tests/harness/` (`test_t4_1` through
+`test_t4_7`, 95 tests total), one per the task's numbered in-scope items,
+against real `clients/` folder-loaded tenants (`two_tenant_clients` +
+the pre-existing `demo_professional_en_client` fixture — `two_tenant_
+clients`' own `starter` half is Starter plan, not booking-capable, so it
+can't stand in as the second tenant for item 1's concurrent-booking test):
+
+1. Two tenants (`demo_professional`, `demo_professional_en`) booking
+   concurrently (`asyncio.gather` on both final confirmations, same
+   per-request-session mechanism T3e.5/S27 proved) — one DB row, one
+   calendar event, one email each, correctly attributed, zero cross-over,
+   zero GPT calls (D5). Not marked `postgres_only` — the property holds
+   identically on both backends since the two conversations never touch
+   the same `client_id`, so there is no shared row to race over.
+2. Tenant A's `session_id` replayed against tenant B's own
+   `POST /api/chat/{client_id}` route directly (not `SessionService` in
+   isolation, unlike the existing `tests/test_isolation.py` coverage) — B
+   gets a brand-new session, a fresh `ASK_SERVICE` start, and A's own
+   session (and its private field) is untouched by the probe.
+3. Same customer email at two tenants, real appointment + chat-session
+   rows for both, `DELETE /gdpr/delete-customer/{client_id}/{email}`
+   scoped to one tenant only — verified the other tenant's row (same
+   email) and session survive untouched; also checked the read side
+   (`GET /gdpr/data-export/{client_id}`) doesn't cross.
+4. Cross-tenant read/cancel/complete through the real routes, against
+   real folder-loaded tenants — 401/403 for the GET endpoints, 404 for
+   cancel/complete (D15, reasserted not relitigated), admin-gated routes
+   confirmed scoped, and the two deliberately-public routes confirmed to
+   still only ever act on the path's own `client_id`.
+5. A sweep of similar/hostile `client_id` values (casing, whitespace,
+   encoded path traversal, SQLi-shaped, a 500-character value) against
+   `widget-config`, the appointment-read endpoint, and `/api/chat` — none
+   resolved to the real tenant, none 500'd. One value (`Ion Popescu Tenant
+   A`-style 4-word customer names) had to be shortened to ≤3 words after
+   the first run revealed `extract_all_fields()`'s own name-extraction cap
+   (`ai_service.py:601`, `len(candidate.split()) > 3`) rejecting them —
+   not a T4 defect, just this session's fixture data colliding with a
+   pre-existing, correct booking-flow rule.
+6. Knowledge-base isolation asserted against `openai_fake.calls` directly
+   (the actual recorded request, not `build_system_prompt()` called in
+   isolation the way `tests/test_isolation.py` already does) — a real
+   price-question GPT escalation for each of two real tenants, each
+   tenant's own knowledge-base marker string present only in its own
+   recorded prompt.
+7. An enumeration sweep (8 real `clients/` folder names plus 10 generic
+   guesses) against the appointment-read endpoint with no key and with a
+   guessed key — uniformly 401/403, never data, never a way to
+   distinguish "real tenant" from "made up" without a working key.
+
+Found and fixed one bug in my own first draft, not application code: the
+concurrent-booking test's customer names ("Ion Popescu Tenant A", "John
+Smith Tenant B") were silently rejected by the pre-existing name-word-count
+cap above, sending the conversation into an infinite Universal-name-re-ask
+loop instead of completing — caught immediately by the first test run
+(booking never completed), fixed by shortening the names, not by touching
+`ai_service.py`.
+
+Found one real, backend-specific defect while running item 5 against
+Postgres (not found on the SQLite default run): a `client_id` containing
+an embedded NUL byte (`demo_professional%00`) causes
+`asyncpg.exceptions.CharacterNotInRepertoireError` — Postgres's UTF8
+wire-protocol validation rejects the byte before the query runs, where
+SQLite's TEXT affinity accepts it silently. In a real deployment this
+would reach `main.py`'s global exception handler and render a generic
+500 — a genuine "no input may 500" miss on Postgres, not on SQLite, same
+class as D2's `.with_for_update()` no-op. Not fixed (would mean adding
+`client_id` shape validation at the router boundary, an application-
+behavior change outside this task's scope) — pulled out of the main
+hostile-value sweep and given its own backend-conditional test
+(`test_null_byte_client_id_is_a_backend_dependent_finding`) that asserts
+the real, differing behavior on each backend rather than forcing a false
+uniform expectation.
+
+Did not: touch any file under `app/` — `git status --short` confirms only
+the 7 new test files under `tests/harness/` plus `docs/`. Did not modify
+`tests/conftest.py` or any existing test, per the task's own instruction.
+
+Verified: `pytest -q` → `2 failed, 686 passed, 4 skipped, 0 xfailed`.
+Arithmetic: 591 (T3f baseline) + 95 (7 new T4 files) = 686. (An earlier
+run this session showed 688/97 - taken before the NUL-byte fix below
+pulled one value out of `test_t4_5`'s three parametrized sweeps (-3) and
+added one dedicated test in its place (+1), net -2; the 686/95 figures
+are the final, current state, re-verified after that edit.) Both
+known-red failures diffed line-for-line against Session 38's —
+`KeyError: 'message'` at the same assertion
+(`test_api.py::TestGDPREndpoints::test_delete_customer_data`), the same
+`X-RateLimit-Limit`/`x-ratelimit-limit` header assertion failing the same
+way (`test_production_ready.py::TestRateLimiting::test_rate_limit_headers`)
+— unchanged in count and character.
+`FLOWZY_TEST_DB_BACKEND=postgres pytest tests/harness -q` (container
+`flowzy-pg`) → `166 passed` (71 prior + 95 new), including the NUL-byte
+test's Postgres-specific branch.
+
+Updated `docs/BACKEND-STATE.md` (this entry; Current position; Task
+status — T4 added, done; three new Findings; a Route inventory section)
+and `docs/BACKEND-DECISIONS.md` (D43: the five judgment calls above —
+cancel/complete and `/demo/{client_id}` as Findings not leaks, item 1 not
+`postgres_only`, the two-professional-tenant fixture pairing, and the
+NUL-byte test's backend-conditional shape).
+
+Open questions: whether Dobre wants cancel/complete authenticated now that
+a real (if narrow) exploitability path is documented, or whether it stays
+parked until a dedicated task. Whether `client_id` should get shape
+validation at the router boundary (would close the NUL-byte Postgres
+Finding as a side effect). Whether `GET /demo/{client_id}` should be added
+explicitly to wherever "deliberately public routes" ends up documented
+long-term.
+
+### Session 40 — 2026-08-21 — T4.5 (close the three T4 route-inventory gaps)
+Did: Closed all three Findings T4 (Session 39) filed. Read `static/widget.js`
+directly before touching anything, per the task's own "report before
+implementing" instruction — it calls exactly `/api/chat/{client_id}` and
+`/api/widget-config/{client_id}`, never cancel or complete, and
+`BACKEND-PROMPTS.md`'s own T0 prompt text confirms the gap was anticipated
+("add the new dependency alongside it, do not replace it"), not an
+accident. No STOP condition triggered; proceeded to implement.
+
+**Gap 1.** `Depends(verify_client_key)` added to
+`POST /api/appointments/{id}/cancel` and `.../complete`
+(`app/routers/appointments.py`) — same dependency, same global-admin-key
+override, as the three GET endpoints (D1). D15's 404 contract reasserted,
+not weakened: a key that doesn't match the *claimed* `client_id` (query
+param) gets 403 from `verify_client_key` itself, before the route body
+runs; a key that correctly authenticates the caller as tenant X, naming an
+`appointment_id` belonging to tenant Y, still gets 404 from the route's
+own pre-existing ownership check — two distinct outcomes, tested
+separately in `tests/harness/test_t45_1_cancel_complete_auth.py`.
+
+**Gap 3.** New `validate_client_id_shape()` (`app/auth.py`) rejects any
+`client_id` outside `^[a-zA-Z0-9_-]+$` with 404, before any DB query runs
+— same charset CLAUDE.md already documents and `main.py`'s
+`/demo/{client_id}` already enforces independently. Applied as a direct
+`Depends()` on every `client_id`-taking route that doesn't already go
+through `verify_client_key` (`chat`, `widget-config`, `clients` detail,
+`usage`, `validate`, both GDPR routes), and as a plain function call
+inside `verify_client_key()` itself, first thing, before its own query —
+covering the three GET appointment endpoints and (after Gap 1)
+cancel/complete regardless of `Depends()` declaration order. Chosen over
+validating inside `ClientService` alone because GDPR-delete never calls
+`ClientService` at all (goes straight to `AppointmentService.
+delete_customer_data`/`SessionService.delete_customer_sessions`, both
+`client_id`-filtered queries that would still 500 on Postgres otherwise) —
+this is the actual narrowest point that covers every route, not just most
+of them.
+
+**Gap 2.** `GET /demo/{client_id}` added to the Route inventory's
+deliberately-public list (below) with a one-line reason — same public
+data class `widget-config` already serves unauthenticated, used as a
+real client-facing demo/preview page (`static/demo.html`), nothing in the
+repo suggesting it's dead. Not recommended for removal; no code changed
+here — it already had its own independent, working malformed-`client_id`
+guard (`main.py:156`, pre-existing, returns 400).
+
+**Regression rule.** Read every existing cancel/complete call site in
+`tests/test_api.py` and `tests/test_isolation.py` before running anything
+— both already sent `X-Admin-Key` on every call, so neither was encoding
+the gap; no update needed, confirmed by running them (only the two
+known-red failures, unrelated, showed up). One test file *this session's
+own predecessor wrote* (T4, Session 39) was encoding the gap, though:
+`tests/harness/test_t4_4_cross_tenant_every_route.py::
+TestCrossTenantCancelComplete` called cancel/complete with no credential
+at all, matching the behavior that existed then — updated to send each
+caller's own real `X-Client-Key`, same regression rule, same reasoning.
+`test_t4_5_hostile_client_id_values.py`'s dedicated NUL-byte Finding test
+(Session 39) is now stale in the literal sense (the 500 it documented no
+longer happens) — folded the NUL-byte value back into that file's
+ordinary sweep and removed the special-cased test; the exhaustive
+per-route/per-backend proof lives in the new
+`test_t45_2_client_id_shape_validation.py` instead.
+
+Did not: restructure `chat.py` or any router beyond the `Depends()`
+additions these three gaps required. Did not touch
+`app/routers/appointments.py`'s D15 comment or logic. Did not edit any
+client config folder.
+
+Verified: `TestD5ZeroGptCallsPreserved` re-run directly — passes; these
+are router-level `Depends()` additions, nothing in the booking flow was
+touched. `pytest -q` → `2 failed, 711 passed, 4 skipped, 0 xfailed`.
+Arithmetic: 686 (T4 baseline) + 23 (`test_t45_1`, 10 tests +
+`test_t45_2`, 13 tests) + 2 (net new in `test_t4_5_...py`: +3
+parametrized for the NUL byte folded back into three sweeps, -1 for the
+removed dedicated test) = 711. Both known-red failures diffed
+line-for-line against Session 39's — `KeyError: 'message'` at the same
+assertion, the same `X-RateLimit-Limit`/`x-ratelimit-limit` header
+assertion failing the same way — unchanged.
+`FLOWZY_TEST_DB_BACKEND=postgres pytest tests/harness -q` (container
+`flowzy-pg`) → `191 passed` (166 prior + 23 new + 2 net new in
+`test_t4_5_...py`), including every Gap 3 test's Postgres-specific branch
+actually exercised, not skipped. `git status --short` confirms
+`app/auth.py`, `app/routers/appointments.py`, `app/routers/chat.py`,
+`app/routers/clients.py`, `main.py`, the 2 new test files, `test_t4_5_
+hostile_client_id_values.py` and `test_t4_4_cross_tenant_every_route.py`
+(both updated, not new), and `docs/` changed — no client config folder,
+no other file.
+
+Updated `docs/BACKEND-STATE.md` (this entry; Current position; Task
+status — T4.5 added, done, T4 row's Findings marked resolved; all three
+Findings marked RESOLVED with pointers; Route inventory table updated
+with the new auth/shape-validation state) and `docs/BACKEND-DECISIONS.md`
+(D44: the auth added to cancel/complete and why it was safe, where
+`client_id` shape validation was placed and why there, the demo route's
+disposition, and a "Revisit if" line).
+
+Open questions: whether a future customer-facing "cancel my own
+appointment" flow (through the chat widget itself) is ever wanted — would
+need its own, differently-scoped credential design, not an extension of
+`X-Client-Key`. Whether `/demo/{client_id}`'s real traffic (no data
+available to this session) ever justifies revisiting removal.

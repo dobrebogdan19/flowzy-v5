@@ -109,7 +109,8 @@ async def cancel_appointment(
     appointment_id: str,
     client_id: str = Query(..., description="Client ID that owns this appointment"),
     reason: Optional[str] = None,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    _: bool = Depends(verify_client_key)
 ):
     apt_svc = AppointmentService(db)
 
@@ -134,7 +135,8 @@ async def cancel_appointment(
 async def complete_appointment(
     appointment_id: str,
     client_id: str = Query(..., description="Client ID that owns this appointment"),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    _: bool = Depends(verify_client_key)
 ):
     apt_svc = AppointmentService(db)
 

@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.services import ClientService, UsageService
-from app.auth import verify_admin_key
+from app.auth import verify_admin_key, validate_client_id_shape
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -46,6 +46,7 @@ class WidgetConfig(BaseModel):
 async def get_widget_config(
     client_id: str,
     db: AsyncSession = Depends(get_db),
+    _: str = Depends(validate_client_id_shape),
 ):
     """Public — no admin key required. Used by the embeddable widget."""
     client_svc = ClientService(db)
@@ -121,7 +122,8 @@ async def list_clients(
 async def get_client(
     client_id: str,
     db: AsyncSession = Depends(get_db),
-    _: bool = Depends(verify_admin_key),
+    _admin: bool = Depends(verify_admin_key),
+    _shape: str = Depends(validate_client_id_shape),
 ):
     client_svc = ClientService(db)
     client = await client_svc.get_client(client_id)
@@ -136,7 +138,8 @@ async def get_client(
 async def get_usage(
     client_id: str,
     db: AsyncSession = Depends(get_db),
-    _: bool = Depends(verify_admin_key),
+    _admin: bool = Depends(verify_admin_key),
+    _shape: str = Depends(validate_client_id_shape),
 ):
     client_svc = ClientService(db)
     usage_svc = UsageService(db)
@@ -183,7 +186,8 @@ async def sync_clients(
 async def validate_client(
     client_id: str,
     db: AsyncSession = Depends(get_db),
-    _: bool = Depends(verify_admin_key),
+    _admin: bool = Depends(verify_admin_key),
+    _shape: str = Depends(validate_client_id_shape),
 ):
     client_svc = ClientService(db)
     result = await client_svc.validate_client_config(client_id)

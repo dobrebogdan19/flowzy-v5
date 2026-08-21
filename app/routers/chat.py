@@ -44,6 +44,7 @@ from app.services.ai_service import (
     is_health_vertical, is_professional_advice_request,
 )
 from app.messages import get_message
+from app.auth import validate_client_id_shape
 
 
 from app.utils.logger import get_logger, LogContext
@@ -83,7 +84,8 @@ async def chat(
     client_id: str,
     request: ChatRequest,
     http_request: Request,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    _shape: str = Depends(validate_client_id_shape),
 ):
     with LogContext(client_id=client_id, endpoint="/chat"):
         client_svc = ClientService(db)

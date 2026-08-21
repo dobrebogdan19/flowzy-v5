@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
 
 from app.config import get_settings
-from app.auth import verify_admin_key
+from app.auth import verify_admin_key, validate_client_id_shape
 from app.database import init_db, close_db, get_db_session
 from app.routers import health_router, chat_router, clients_router, appointments_router
 from app.services import sync_clients_on_startup
@@ -420,7 +420,11 @@ async def terms_of_service():
 
 
 @app.get("/gdpr/data-export/{client_id}")
-async def gdpr_data_export(client_id: str, _: bool = Depends(verify_admin_key)):
+async def gdpr_data_export(
+    client_id: str,
+    _admin: bool = Depends(verify_admin_key),
+    _shape: str = Depends(validate_client_id_shape),
+):
     """GDPR data export — requires X-Admin-Key"""
     from app.database import AsyncSessionLocal
     from app.services import ClientService, AppointmentService
@@ -467,7 +471,12 @@ async def gdpr_data_export(client_id: str, _: bool = Depends(verify_admin_key)):
 
 
 @app.delete("/gdpr/delete-customer/{client_id}/{email}")
-async def gdpr_delete_customer(client_id: str, email: str, _: bool = Depends(verify_admin_key)):
+async def gdpr_delete_customer(
+    client_id: str,
+    email: str,
+    _admin: bool = Depends(verify_admin_key),
+    _shape: str = Depends(validate_client_id_shape),
+):
     """
     Delete all personal data for a customer (GDPR right to erasure).
     Removes appointments and chat sessions containing the customer email.
