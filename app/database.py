@@ -42,6 +42,19 @@ def get_database_url() -> str:
 engine = create_async_engine(
     get_database_url(),
     echo=settings.DEBUG,
+    # T7.1 (D48): without this, SQLAlchemy's default StatementError.__str__
+    # (what `str(e)` produces on an IntegrityError/OperationalError/etc.)
+    # includes the bound parameter values, not just the SQL shape. Several
+    # `except Exception as e: logger.error(f"...{e}")` sites wrap inserts
+    # that carry customer_name/customer_email/customer_phone
+    # (appointment_service.create_appointment() and friends) - with
+    # get_logger()'s namespacing fix (also this session) making that ERROR
+    # output real for the first time, an unhandled DB error there would
+    # have put raw customer PII in logs/errors.log. This hides parameter
+    # values from both exception messages and `echo` SQL logging; the
+    # statement shape (still useful for debugging which query failed)
+    # stays visible.
+    hide_parameters=True,
     pool_pre_ping=True,  # Check connection health before using
     # SQLite doesn't support pool settings
     **({"pool_size": settings.DB_POOL_SIZE, 

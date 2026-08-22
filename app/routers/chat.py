@@ -69,14 +69,21 @@ class ChatResponse(BaseModel):
 
 
 async def cleanup_expired_sessions():
-    """Clean up expired sessions from DB — runs every hour"""
+    """Retention cleanup — runs hourly, once per gunicorn worker (T7/D47:
+    4 workers each run this loop against the same DB). Deletes ChatSession
+    rows past the 30-day retention period (D13) and Appointment rows past
+    the 24-month retention period (D47). Both are plain conditional
+    DELETEs with no read-then-write step, so running this concurrently
+    from multiple workers is safe — see D47."""
     while True:
         try:
             async with get_db_session() as db:
                 svc = SessionService(db)
                 await svc.cleanup_expired()
+                appt_svc = AppointmentService(db)
+                await appt_svc.delete_old_appointments()
         except Exception as e:
-            logger.error(f"Session cleanup error: {e}")
+            logger.error(f"Retention cleanup error: {e}")
         await asyncio.sleep(3600)
 
 
@@ -141,7 +148,7 @@ async def chat(
         # Extract booking state and clean chat history
         booking_state = get_booking_state(history)
         chat_history = [m for m in history if m.get("role") != "system_state"]
-        logger.info(f"[ENTRY] phase={booking_state.get('phase')} | msg={repr(request.message)}")
+        logger.debug(f"[ENTRY] phase={booking_state.get('phase')} | msg={repr(request.message)}")
 
         language = (client.widget_config or {}).get('language', 'ro')
 
@@ -159,7 +166,7 @@ async def chat(
             _diag(f"[INPUT] User: {repr(msg[:120])}")
             _diag(f"[STATE BEFORE] phase={phase} | service={booking_state.get('service')!r} | name={booking_state.get('name')!r} | email={booking_state.get('email')!r} | day={booking_state.get('day')!r} | time={booking_state.get('time')!r} | awaiting_field={booking_state.get('awaiting_field')!r} | proposed_time={booking_state.get('proposed_time')!r}")
 
-            logger.info(f"[booking] client={client_id} phase={phase} msg={repr(msg[:60])}")
+            logger.debug(f"[booking] client={client_id} phase={phase} msg={repr(msg[:60])}")
 
             # Abort detection — always checked first (except idle/done)
             if phase not in ("idle", "done") and _is_abort(msg):
@@ -449,7 +456,10 @@ async def chat(
                         if booking_state.get("time"):
                             booking_state.pop("proposed_time", None)
                         if extracted:
-                            logger.info(f"[booking] Extracted: {extracted}")
+                            # T7.1 (D48): `extracted` carries whatever the
+                            # customer just gave (name/email included) -
+                            # raw PII, not just a message. DEBUG only.
+                            logger.debug(f"[booking] Extracted: {extracted}")
 
                         # T3a.5 (Defect 1, S7): a correction (an email already
                         # set, replaced by a different one this turn) must be
@@ -1058,7 +1068,7 @@ async def chat(
                 and booking_state.get("phase") == "scheduling"
                 and not _is_simple_affirmation(request.message)
                 and not booking_state.get("_rejected_time")):
-            logger.info(f"[SC2-ENTRY] msg={repr(request.message)} | is_negation={_is_negation(request.message)} | phase={booking_state.get('phase')} | rejected_time={booking_state.get('_rejected_time')}")
+            logger.debug(f"[SC2-ENTRY] msg={repr(request.message)} | is_negation={_is_negation(request.message)} | phase={booking_state.get('phase')} | rejected_time={booking_state.get('_rejected_time')}")
             # Email correction at the confirmation screen (D3/D8) — extract_all_fields()
             # is gated to phase=="collecting" (chat.py:257), so this is the only place
             # a corrected email can be captured once phase reaches "scheduling". Checked

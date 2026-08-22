@@ -157,11 +157,23 @@ def setup_logging() -> logging.Logger:
 def get_logger(name: str = "flowzy") -> logging.Logger:
     """
     Get a logger instance.
-    
+
     Usage:
         logger = get_logger(__name__)
         logger.info("Message", extra={"client_id": "abc"})
+
+    T7.1 (D48): `name` is `__name__` at nearly every call site — e.g.
+    "app.routers.chat" — which is NOT a descendant of "flowzy", the only
+    logger setup_logging() attaches handlers or a level to. An undecorated
+    `logging.getLogger("app.routers.chat")` therefore resolved its
+    effective level via the unconfigured root logger (WARNING), silently
+    dropping every .info()/.debug() call before it reached any handler.
+    Namespacing every non-"flowzy" name under "flowzy." makes it a real
+    descendant, so it inherits "flowzy"'s level and propagates to its
+    handlers - the fix is in routing, not in what any module logs.
     """
+    if name and name != "flowzy" and not name.startswith("flowzy."):
+        name = f"flowzy.{name}"
     return logging.getLogger(name)
 
 

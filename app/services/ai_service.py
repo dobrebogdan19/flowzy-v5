@@ -471,7 +471,7 @@ def extract_all_fields(
     # the day is captured and bot continues to ask for name separately.
     if available_days:
         matched = find_matching_day(msg, available_days, awaiting_field=booking_state.get("awaiting_field"))
-        logger.info(f"[extract] find_matching_day(msg={repr(msg[:60])!r}, days={[d['date'] for d in available_days]}) → {matched['date'] if matched else None}")
+        logger.debug(f"[extract] find_matching_day(msg={repr(msg[:60])!r}, days={[d['date'] for d in available_days]}) → {matched['date'] if matched else None}")
         if matched:
             new_day = matched["date"]
             old_day = booking_state.get("day")

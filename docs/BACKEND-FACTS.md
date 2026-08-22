@@ -64,14 +64,16 @@ against it.
 
 | Field | Where | Retention today | Retention target |
 |-------|-------|-----------------|------------------|
-| `customer_name` | `Appointment` | indefinite | TBD — T7 |
-| `customer_email` | `Appointment`, `ChatSession` | `Appointment` copy: indefinite. `ChatSession` copy (today): 1 hour TTL, hourly cleanup | `Appointment` copy: TBD — T7. `ChatSession` copy: 30 days from creation — decided, D13; enforcement in T7 |
+| `customer_name` | `Appointment` | 24 months from `appointment_date` | **Decided and enforced (D47, T7): 24 months from `appointment_date`.** |
+| `customer_email` | `Appointment`, `ChatSession` | `Appointment` copy: 24 months from `appointment_date`. `ChatSession` copy: 30 days from `created_at` | **Both decided and enforced.** `Appointment`: D47, T7. `ChatSession`: D13, enforced T7. |
 | `customer_phone` | `Appointment` | column exists, never populated | see D4 |
-| service, date, time | `Appointment` | indefinite | TBD — T7 |
-| `session_id`, `calendar_event_id` | `Appointment` | indefinite | TBD — T7 |
-| Full conversation JSON | `ChatSession` | 1 hour TTL, hourly cleanup (today) | 30 days from creation — decided, D13; enforcement in T7 |
-| Raw message text | `logs/*.log` and stdout, INFO level | **no rotation, no retention** | TBD — T7 |
+| service, date, time | `Appointment` | 24 months from `appointment_date` | Decided and enforced (D47, T7) |
+| `session_id`, `calendar_event_id` | `Appointment` | 24 months from `appointment_date` | Decided and enforced (D47, T7) |
+| Full conversation JSON | `ChatSession` | 30 days from `created_at` (T7 — see below, this changed the *trigger*, not just added a job) | Decided and enforced (D13, T7) |
+| Raw message text | not written to `logs/*.log` at INFO — 4 sites that used to (`chat.py` x3, `ai_service.py` x1) are `.debug()` as of T7. See §7 for the separate, larger, still-open logging-hierarchy defect this uncovered. | rotation: 10MB × 5 backups per file (`flowzy.log`, `errors.log`) — pre-existing, not new in T7 | rotation cap argued in D47; no retention *period* claim needed for raw message text specifically since it is no longer logged at a level that reaches output by default |
 | IP address | rate-limit middleware | transient, not persisted | — |
+
+**Before T7, `ChatSession` retention was NOT "1 hour TTL, hourly cleanup" as this table used to say** — the hourly job deleted rows the moment `expires_at` (1 hour of inactivity) passed, which is a *usability* TTL, not what D13 decided. T7 changed the hourly job's deletion trigger from `expires_at < now` to `created_at < now - 30 days`; `expires_at` still gates whether a session is resumable, unchanged. See D47.
 
 ### What the widget does *not* do
 
@@ -123,7 +125,11 @@ Two consequences:
 - [ ] Railway region — Postgres
 - [ ] Railway Postgres backup retention (deleting a row means nothing if a
       backup holds it for 7 days — the policy must account for this)
-- [ ] Railway log retention
+- [ ] Railway log retention — could not be determined from the repo/config
+      (no Railway log-retention setting is expressible in `railway.json` or
+      any file in this repo; it is an account/project dashboard setting).
+      Needs Dobre to check the Railway dashboard and report the number back
+      here.
 - [ ] OpenAI DPA signed?
 - [ ] OpenAI zero-data-retention available on this account?
 - [ ] OpenAI EU data residency available? If yes, part of the "stays in the EU"
@@ -135,8 +141,9 @@ Two consequences:
       — we never host bookings in a calendar we own.**
 - [ ] Phone: collect or drop? (D4)
 - [x] Conversation (`ChatSession`) retention: **Decided (D13): 30 days from
-      creation.** Enforcement lands in T7.
-- [ ] Appointment retention: still TBD, pending T7.
+      creation. Enforced as of T7** (Session 44) — see D47.
+- [x] Appointment retention: **Decided (D47): 24 months from
+      `appointment_date`. Enforced as of T7** (Session 44).
 
 ---
 
@@ -167,6 +174,28 @@ codebase.** It's read at startup by the Calendar integration but is
 `.gitignore`d (only `.gitkeep` is tracked). It must be provisioned onto the
 server out of band on every fresh deploy, or Calendar auth fails entirely —
 not just token refresh, the whole integration.
+
+**`scripts/cleanup_usage.py` does not run in production, at all.** Confirmed
+directly (T7, Session 44): it is absent from `Procfile`, `railway.json`,
+there is no `.github/workflows/` and no `nixpacks.toml` that could invoke
+it, and `main.py`'s `lifespan()` never imports or calls it. It is a
+manual-only CLI script (`python scripts/cleanup_usage.py [--days N]
+[--dry-run] [--reset-limits]`) — the only way it ever runs is someone
+executing it by hand. This closes the question T5 (Session 41) left open.
+T7 does not wire it in (T7.5's job-scheduler gate covers that decision);
+`Usage`/`RateLimit` row cleanup remains something nobody is doing today.
+
+**Log rotation predates T7 and is size-based, not age-based.**
+`app/utils/logger.py`'s two `RotatingFileHandler`s (`logs/flowzy.log`,
+`logs/errors.log`) cap each file at `LOG_MAX_SIZE` (10MB) with
+`LOG_BACKUP_COUNT` (5) rotated backups — up to ~60MB per file, ~120MB
+total, bounded (not unbounded growth). See D47 for the argument that this
+cap is adequate as-is. Separately, and much more significant: most
+`app/services`/`app/routers` logging (everything using `get_logger(__name__)`,
+which is every module except `main.py` itself) never reaches these files at
+all, at any level below WARNING, due to a logger-hierarchy defect described
+in BACKEND.md's defect #3 correction and BACKEND-STATE.md Session 44
+Findings. Not fixed in T7 — flagged as a Finding for a future task.
 
 **`ENVIRONMENT`'s only real effect: console log format.** `"development"`
 gets colored human-readable text; anything else gets structured JSON.

@@ -12,6 +12,7 @@ logger = get_logger(__name__)
 
 SESSION_TTL_HOURS = 1
 MAX_MESSAGES_PER_SESSION = 20
+SESSION_RETENTION_DAYS = 30  # D13/D47
 
 DEFAULT_BOOKING_STATE = {
     "phase": "idle",
@@ -170,11 +171,21 @@ class SessionService:
         return deleted
 
     async def cleanup_expired(self) -> int:
+        """D13/D47: retention is 30 days from creation, not the 1-hour
+        `expires_at` usability TTL - those are different mechanisms.
+        `expires_at` still gates whether get_or_create()/peek_active_session()
+        treat a session as continuable; this only deletes the row once it's
+        past retention. Plain conditional DELETE - safe to run concurrently
+        from multiple workers (D47): each run only removes rows already past
+        the cutoff, so re-running a moment later (or at the same time, from
+        another worker) never touches a row another run wouldn't also be
+        entitled to delete."""
+        cutoff = datetime.utcnow() - timedelta(days=SESSION_RETENTION_DAYS)
         result = await self.db.execute(
-            delete(ChatSession).where(ChatSession.expires_at < datetime.utcnow())
+            delete(ChatSession).where(ChatSession.created_at < cutoff)
         )
         count = result.rowcount
         if count > 0:
             await self.db.commit()
-            logger.info(f"🧹 Cleaned up {count} expired sessions")
+            logger.info(f"🧹 Retention cleanup: deleted {count} chat sessions older than {SESSION_RETENTION_DAYS} days")
         return count

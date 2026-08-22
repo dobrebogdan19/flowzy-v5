@@ -31,6 +31,8 @@ logger = get_logger(__name__)
 # calendar_service.create_event() re-raises instead of swallowing.
 _CALENDAR_EXCEPTIONS = (HttpError, RefreshError, TransportError, TimeoutError)
 
+APPOINTMENT_RETENTION_DAYS = 730  # 24 months (D47)
+
 
 # T6 (D46): retry lives here, at the call site, not decorated onto
 # CalendarService.create_event() itself — CalendarFake replaces the whole
@@ -381,4 +383,20 @@ class AppointmentService:
         )
         await self.db.commit()
         return result.rowcount
+
+    async def delete_old_appointments(self) -> int:
+        """D47: 24 months from appointment_date, across all tenants - a plain
+        conditional DELETE, same concurrency-safety reasoning as
+        SessionService.cleanup_expired() (D47): re-running it, including
+        concurrently from another worker, only ever removes rows already
+        past the cutoff."""
+        cutoff = date.today() - timedelta(days=APPOINTMENT_RETENTION_DAYS)
+        result = await self.db.execute(
+            delete(Appointment).where(Appointment.appointment_date < cutoff)
+        )
+        count = result.rowcount
+        if count > 0:
+            await self.db.commit()
+            logger.info(f"🧹 Retention cleanup: deleted {count} appointments older than {APPOINTMENT_RETENTION_DAYS} days")
+        return count
 

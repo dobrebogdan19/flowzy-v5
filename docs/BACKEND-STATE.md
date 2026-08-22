@@ -9,7 +9,93 @@ Append. Do not rewrite history. Do not delete entries.
 
 ## Current position
 
-**Active task:** none — **T6 (calendar failure modes) is done, Session 43.**
+**Active task:** none — **T7.1 (logging hierarchy) is done, Session 45.**
+T7's own logging-hierarchy Finding, resolved: `get_logger()`
+(`app/utils/logger.py`) now namespaces every non-`"flowzy"` name under
+`"flowzy."`, making service/router loggers real descendants of `"flowzy"`
+instead of resolving through Python's unconfigured root — `LOG_LEVEL=INFO`
+now genuinely governs `logs/*.log` and console output for every module,
+confirmed by reading `logs/errors.log` directly before/after a real
+`.error()` call. Re-auditing what this newly-real pipeline would surface
+found and fixed 4 more PII sites the broken hierarchy had been
+accidentally hiding: `chat.py`'s `[booking] Extracted: {extracted}` (name/
+email verbatim), five `email_service.py` sites (customer and owner email
+addresses), and `main.py`'s GDPR-erasure log line (the customer's own
+email — already live in production before this session, unaffected by the
+hierarchy bug since `main.py` uses `"flowzy"` directly). A fifth, structural
+class closed with one engine flag rather than a level change:
+`hide_parameters=True` (`app/database.py`) stops SQLAlchemy exception
+strings and `echo` logging from including bound parameter *values* —
+several `except Exception as e: logger.error(f"...{e}")` sites wrap DB
+writes carrying customer name/email/phone, and a level change alone
+cannot fix a leak that's in the exception's own value. Two lower-
+probability vectors (SMTP/Calendar exception strings) found, not fixed —
+would need content changes outside this task's "level changes only"
+constraint, filed as Findings. Along the way, found and fixed a real bug
+in T7's own proof test: it started failing on Postgres only, root-caused
+to `caplog.set_level(DEBUG)` (no `logger=` argument) no longer reaching
+`"flowzy"`'s descendants post-fix — it had been passing on SQLite only by
+coincidence, via an unrelated `aiosqlite` DEBUG-parameter-echo containing
+the test's marker by chance (984 stray records in one run). Fixed by
+targeting `"flowzy"` explicitly and requiring `debug_hits` to come from a
+`"flowzy."`-prefixed logger. 7 new tests total, all passing on both
+backends (`FLOWZY_TEST_DB_BACKEND=postgres pytest tests/harness -q` →
+`229 passed`). Baseline moved from "1 failed, 748 passed, 8 skipped" to
+**"1 failed, 755 passed, 8 skipped, 0 xfailed"** — same single known-red
+failure (`test_rate_limit_headers`), unchanged, untouched.
+`TestD5ZeroGptCallsPreserved` re-run directly, still passes. See D48 and
+Session 45's log entry.
+
+**Previously: T7 (retention and log hygiene) is done, Session 44.**
+Both retention periods implemented and enforced: `ChatSession` 30 days
+from `created_at` (D13, restated — `SessionService.cleanup_expired()`'s
+deletion trigger changed from the 1-hour `expires_at` usability TTL, which
+was destroying rows almost immediately and directly contradicted D13, to
+`created_at < now - 30 days`); `Appointment` 24 months from
+`appointment_date` (D47, new — `AppointmentService.delete_old_appointments()`).
+Both run from the pre-existing hourly `asyncio.create_task()` loop already
+started once per gunicorn worker (`chat.py`'s `cleanup_expired_sessions()`,
+called from `main.py`'s `lifespan()`) — no new scheduler (T7.5 still
+untouched, own approval gate). Safety under 4 concurrent workers hitting
+the same database proved, not assumed, on real Postgres: both deletes are
+plain conditional `DELETE ... WHERE <col> < :cutoff` with no read-then-
+write step (a structurally different, simpler hazard class than T5's
+counter-increment lost-update bug), and two dedicated tests fire the real
+service methods from 4 concurrent sessions via `asyncio.gather()`,
+asserting zero exceptions and an exact summed rowcount (no double-delete,
+no lost delete). `cleanup_usage.py` confirmed definitively NOT wired into
+production (absent from `Procfile`, `railway.json`, no CI/cron in the
+repo, never called from `main.py`) — closes the question T5 (Session 41)
+left open. Four sites logging raw/truncated customer-message content at
+INFO (grepped, not assumed) moved to `.debug()`: `chat.py:144`
+(`[ENTRY]`), `chat.py:162` (`[booking]`), `chat.py:1061` (`[SC2-ENTRY]`),
+`ai_service.py:474` (`[extract] find_matching_day`). Log rotation
+(`RotatingFileHandler`, 10MB × 5 backups per file) turned out to
+**predate T7** — BACKEND.md's defect #3 calling this "no rotation" was
+wrong, corrected in place; kept as-is, argued in D47 rather than replaced
+with an age-based scheme. A second, larger, unfixed defect surfaced while
+verifying the log-leak acceptance criterion: nearly every `app/services`/
+`app/routers` logger (`get_logger(__name__)`, used everywhere except
+`main.py`) is disconnected from the `"flowzy"` logger `setup_logging()`
+actually configures, so its effective level defaults to root's WARNING —
+`.info()`/`.debug()` calls from services/routers were already producing no
+output at all, for the wrong reason, before this session's fix. Filed as a
+Finding, not fixed (wide blast radius, different shape of change than a
+retention task) — see D47 point 7. GDPR erasure's response shape defect
+(missing `"message"` key, one of D17's two named baseline failures) was
+fixed here — T7 is GDPR-adjacent and the task prompt explicitly invited
+it; T4.5's per-tenant erasure contract (asserted on `body["deleted"]`, not
+the new key) is unaffected, re-confirmed. Baseline moved from "2 failed,
+742 passed, 6 skipped" to **"1 failed, 748 passed, 8 skipped, 0 xfailed"**
+— the one remaining named failure is `test_rate_limit_headers`, unrelated
+to T7, untouched. 20 new tests total (18 SQLite-run + 2 `postgres_only`,
+all passing under `FLOWZY_TEST_DB_BACKEND=postgres` too — full harness
+suite: 227 passed). `TestD5ZeroGptCallsPreserved` re-run directly, still
+passes — nothing on the request path changed (only logging levels, a
+different endpoint's response shape, and a background loop). See D47 and
+Session 44's log entry.
+
+**Previously: T6 (calendar failure modes) is done, Session 43.**
 Dobre's decision (keep the row, mark it, notify the owner — not fail the
 booking, not change what the customer sees) implemented end to end.
 `Appointment.calendar_sync_failed_at` (nullable `DateTime`, migration
@@ -1187,7 +1273,8 @@ verification repeated there before this is truly done end-to-end.
 | T4.5 | done | Session 40 (added + done) | Closed all three T4 Findings: `verify_client_key` added to cancel/complete (Gap 1, D44), `validate_client_id_shape()` (`app/auth.py`) added to every route taking a `client_id` — 404 instead of 500 on a malformed value, on both backends (Gap 3), `GET /demo/{client_id}` added to the deliberately-public list with a one-line reason (Gap 2). No browser caller of cancel/complete exists (`static/widget.js` grepped directly) — safe to add auth, no STOP triggered. 23 new tests (`test_t45_1_cancel_complete_auth.py`, `test_t45_2_client_id_shape_validation.py`) plus 2 net new in `test_t4_5_...py` (NUL byte folded back into its normal sweep); `test_t4_4_cross_tenant_every_route.py::TestCrossTenantCancelComplete` updated to send a real key, per the regression rule — it was encoding the now-closed gap. See D44 and Session 40's log entry |
 | T5 | done | Session 41 (added + done), Session 42 (owner-alert copy approved) | Message-quota boundary implemented per Dobre's 5 decisions: `MESSAGE_LIMIT_EXCEEDED` replaced with the approved phone-number wording; owner alert emails (80%/100%, once per period via a conditional-UPDATE flag on `Usage`, migration `010`) wired end to end with Dobre-approved copy (Session 42), including a new `{reset_date}` computation; calendar-month reset confirmed (pre-existing, tested with a frozen clock); mid-booking (`phase in ("collecting","scheduling")`) completes past the boundary via a new read-only `SessionService.peek_active_session()`; `UsageService.increment_messages()` rewritten as a single atomic `INSERT...ON CONFLICT DO UPDATE...RETURNING`, committed immediately — fixes both the lost-update race and the Session-37-found full-request serialization. 15 new tests across 7 files in `tests/harness/` (`test_t5_1` through `test_t5_7`, 2 of them `postgres_only` and proven for real) plus 4 new pinned wording tests in `tests/test_messages.py` (19 total). See D45 and Session 41/42's log entries |
 | T6 | done | Session 43 (added + done) | Calendar failure modes: keep-row/mark/notify-owner (Dobre's decision) implemented for both raising and silent-falsy (`create_event()` returning `None`, no exception — Shape A/token-refresh-dead-before-any-call, the more serious of the two) calendar-write failures; `Appointment.calendar_sync_failed_at` (nullable DateTime, migration `011`); exception types verified against installed `google-api-python-client`/`google-auth` source (not memory) and mapped to 3 owner-facing categories; retry (3 attempts, exponential 1-5s backoff) moved from a dead `@retry` decorator on `CalendarService.create_event()` to a call-site wrapper in `appointment_service.py` — decorating the real class never ran under the harness, which replaces the whole object with `CalendarFake` (D29); non-retryable failures (401/403, `RefreshError(retryable=False)`) attempt once. Availability-fetch fallback behaviour unchanged, now logged distinguishably; a second, larger, NOT-fixed defect found and filed as a Finding (a dead token makes every slot read as available, not just "no slots"). Owner-alert copy approved by Dobre in the same session (no draft/final split needed). A second Finding filed: no self-service Google Calendar reconnect flow exists — Dobre must intervene by hand. 14 new tests, 3 new files in `tests/harness/`. See D46 and Session 43's log entry |
-| T7 | not started | — | approval gate on retention periods; produces the legal numbers. Scope expanded per D13: must implement/enforce 30-day `ChatSession` retention, not just propose it |
+| T7 | done | Session 44 (added + done) | Retention + log hygiene: `ChatSession` 30 days from `created_at` (D13, enforced), `Appointment` 24 months from `appointment_date` (D47, new); both enforced by the pre-existing hourly per-worker loop (`chat.py`'s `cleanup_expired_sessions()`), not a new scheduler; safety under 4 concurrent workers proved on Postgres (plain conditional DELETE, no read-modify-write). `cleanup_usage.py` confirmed NOT wired into prod (Procfile/railway.json/no CI). 4 raw-message log sites moved INFO→DEBUG; log rotation cap (10MB×5, pre-existing) kept and argued. GDPR erasure response `message` key fixed (baseline moved 2→1 failed). A second, larger, unfixed logging-hierarchy defect found and filed. See D47 and Session 44's log entry |
+| T7.1 | done | Session 45 (added + done) | Logging-hierarchy fix: `get_logger()` namespaces every non-"flowzy" name under `"flowzy."`, making service/router loggers real descendants that inherit `"flowzy"`'s level and handlers — `LOG_LEVEL=INFO` now actually produces INFO output, ERROR reaches `logs/errors.log` through JSONFormatter. Re-audit found and fixed 4 more PII sites the broken hierarchy had been accidentally hiding (`chat.py`'s `[booking] Extracted:` dict, 5 `email_service.py` sites, `main.py`'s GDPR-deletion log) plus a SQLAlchemy-exception-parameter class of leak, closed with `hide_parameters=True` on the engine. Found and fixed a real bug in T7's own proof test along the way (Postgres-only failure, root-caused to `caplog.set_level(DEBUG)` no longer reaching "flowzy"'s descendants post-fix, masked on SQLite by an unrelated `aiosqlite` DEBUG-echo coincidence). See D48 and Session 45's log entry |
 | T7.5 | not started | — | approval gate on scheduling mechanism; strictly after Postgres migration — see D14 |
 | T7.6 | not started | — | Professional tier only; independent of T7.5 — see D13 and the open questions logged in T7.6's roadmap entry |
 | T8 | not started | — | approval gate on key management |
@@ -1211,7 +1298,7 @@ in as they are answered.
 | Production DB is SQLite on an ephemeral filesystem — data is lost on every redeploy. | — | BACKEND-FACTS.md §7 |
 | Railway log retention | ? | Dobre, dashboard |
 | Real production value of `CORS_ORIGINS` | **`*`** | env investigation, see BACKEND-FACTS.md §7 |
-| Does `cleanup_usage.py` actually run in prod? | ? | T7 |
+| Does `cleanup_usage.py` actually run in prod? | **No — confirmed, T7 Session 44.** Not in `Procfile`, not in `railway.json`, no CI/cron in the repo, not called from `main.py`. Manual-only. | T7 |
 | OpenAI DPA signed? | ? | Dobre |
 | OpenAI zero-data-retention eligible? | ? | Dobre |
 | OpenAI EU data residency available on this account? | ? | Dobre |
@@ -2534,6 +2621,43 @@ why it matters.
   `test_t4_5_hostile_client_id_values.py`'s ordinary sweep (it's no longer
   a special case); the full per-route/per-backend proof lives in
   `tests/harness/test_t45_2_client_id_shape_validation.py`. See D44.
+- 2026-08-22, T7 (Session 44): **Nearly all `app/services`/`app/routers`
+  logging never reaches `logs/*.log` or console output, at any level below
+  WARNING — a logger-hierarchy defect, not a deliberate gate.** Every
+  module in those two trees calls `get_logger(__name__)`
+  (`app/utils/logger.py`), which returns `logging.getLogger("app.routers.chat")`
+  or similar — a *different* logger object from `"flowzy"`, the only one
+  `setup_logging()` configures a level or attaches handlers to. Nothing
+  else in the codebase lowers the root logger's default level (WARNING), so
+  every `app.*` logger's effective level resolves to WARNING regardless of
+  `LOG_LEVEL=INFO` in settings. Verified directly:
+  `logging.getLogger("app.routers.chat").getEffectiveLevel()` returns 30;
+  an `.info()` call on it produces no output anywhere; a `.warning()` call
+  reaches stderr only, via Python's `lastResort` handler (unformatted plain
+  text, not `JSONFormatter`, not `logs/errors.log`). Only `main.py`'s own
+  `logger = setup_logging()` (which returns `"flowzy"` directly, not a
+  child) actually writes through the configured JSON formatter and file
+  handlers. Found while verifying T7's "raw customer message not logged at
+  INFO" acceptance criterion — the criterion was already true before T7's
+  fix, for the wrong reason. Not fixed (touches every module in `app/`, a
+  different shape of change than a retention task); the `.info()`→
+  `.debug()` downgrade at the 4 sites T7 was scoped to fix (D47 point 6)
+  was made anyway, as the correct fix independent of this larger defect,
+  and becomes load-bearing the day someone fixes the hierarchy. Matters
+  because it means production incident response today has effectively no
+  service-layer log trail below WARNING, and even WARNING/ERROR from
+  services/routers land unformatted on stderr instead of in the structured
+  JSON files `logs/flowzy.log`/`logs/errors.log` were built for. See D47
+  point 7 and BACKEND.md's corrected defect #3.
+  **RESOLVED, Session 45 (T7.1):** `get_logger()` now namespaces every
+  non-`"flowzy"` name under `"flowzy."`, making it a real descendant that
+  inherits `"flowzy"`'s level and handlers — confirmed directly
+  (`getEffectiveLevel()` on a service logger now matches `LOG_LEVEL`;
+  a `.error()` call reaches the real `logs/errors.log`, through
+  `JSONFormatter`, proven by reading the file). Re-auditing what this
+  newly-working pipeline would surface found 4 more PII sites the broken
+  hierarchy had been accidentally hiding, all fixed in the same session.
+  See D48.
 
 ## Route inventory (T4, Session 39 — auth/shape updated T4.5, Session 40)
 
@@ -7601,3 +7725,311 @@ status) and `docs/BACKEND-DECISIONS.md` (D46).
 Open questions: none blocking. Finding 1 (availability-computation defect)
 and Finding 2 (no reconnect flow) are both reported, not resolved — either
 could become its own task.
+
+### Session 44 — 2026-08-22 — T7 (retention and log hygiene)
+
+Read `docs/BACKEND-STATE.md` and `docs/BACKEND-DECISIONS.md` first, per the
+task's own instruction. Both retention numbers were pre-decided (D13: 30
+days for `ChatSession`; the task prompt: 24 months for `Appointment`,
+Dobre's own reasoning) — neither reopened; both checked and neither looked
+wrong.
+
+**Item 1 — `cleanup_usage.py` production wiring, closed definitively.**
+Grepped `Procfile` and `railway.json` directly (both just run gunicorn, no
+second process/cron), checked for `.github/workflows/` and
+`nixpacks.toml` (neither exists), and re-read `main.py`'s `lifespan()`
+(DB init, client sync, the hourly session-cleanup task — no import of
+`scripts/cleanup_usage.py` anywhere). It is a manual-only CLI script.
+Recorded in `docs/BACKEND-FACTS.md` §7 and the Environment-facts table.
+
+**Item 2 — the deletion job.** Read `session_service.py`'s existing
+`cleanup_expired()` and `appointment_service.py`'s existing
+`delete_customer_data()` first, to reuse their exact shape rather than
+inventing a new one. Found the real defect `cleanup_expired()` was hiding:
+it deleted `ChatSession` rows the moment `expires_at` (the 1-hour
+inactivity TTL) passed — not 30 days after creation — directly
+contradicting D13, which BACKEND-DECISIONS.md's own D39 entry had already
+flagged as a distinction future work would need to resolve (`expires_at`
+gates usability; retention should gate deletion, and before this session
+those were the same trigger by accident). Fixed by changing the query from
+`ChatSession.expires_at < now` to `ChatSession.created_at < now - 30
+days` (`session_service.py:172-189`) — `expires_at` is untouched and still
+the only thing `get_or_create()`/`peek_active_session()` check.
+`AppointmentService.delete_old_appointments()` added
+(`appointment_service.py:387-400`), same shape: conditional DELETE on
+`appointment_date < today - 730 days`, commit, return rowcount. Both wired
+into the existing per-worker hourly loop
+(`chat.py`'s `cleanup_expired_sessions()`, `main.py:72-73` starts one copy
+per gunicorn worker — 4 in production) rather than a new scheduler;
+`AppointmentService` was already imported in `chat.py`, so the loop body
+only grew by 2 lines plus a docstring explaining the concurrency argument.
+
+Concurrency safety argued, then proved: a conditional DELETE has no
+read-then-write step (unlike T5's counter increment, D45's lost-update
+bug), so overlapping runs are naturally idempotent — a row already deleted
+by another worker's concurrent transaction just no longer matches the
+WHERE clause. Two `postgres_only` tests
+(`tests/harness/test_t7_1_retention_cleanup.py`) each seed 10 expired rows
++ 1 kept row, fire the real service method from 4 independent sessions via
+`asyncio.gather()` (mirroring 4 worker processes, same technique T5's
+`test_t5_7_quota_concurrent_atomic_increment.py` and S27 used), and assert
+zero exceptions and a summed rowcount of exactly 10 across all 4 runs —
+proving neither a double-delete nor a lost delete. Ran for real:
+`FLOWZY_TEST_DB_BACKEND=postgres pytest tests/harness/test_t7_1_retention_cleanup.py -q`
+→ `6 passed` (4 correctness/per-tenant tests + the 2 concurrency tests,
+which are skipped, not run, under the default SQLite backend — D2). Four
+more correctness/per-tenant tests in the same file, SQLite, cover the
+cutoff boundary (row just past 30 days/24 months deleted, row just inside
+kept) and per-tenant safety (one tenant's expired row deleted, a different
+tenant's non-expired row in the same table untouched) for both models.
+
+**Item 3 — log rotation and retention.** Read `app/utils/logger.py` in
+full before proposing anything — found rotation already existed
+(`RotatingFileHandler`, `LOG_MAX_SIZE=10MB`, `LOG_BACKUP_COUNT=5`, both
+`logs/flowzy.log` and `logs/errors.log`), contradicting BACKEND.md's
+defect #3 ("no rotation"). Corrected that line in place, marked
+`[CORRECTED 2026-08-22]`. Argued (not changed) that the existing
+size-based cap (~120MB combined ceiling) is the right shape for a single-
+container, single-replica deploy with no log-shipping infrastructure — an
+age-based `TimedRotatingFileHandler` would add a second axis for no
+practical benefit, since real request volume rotates a 10MB file on the
+order of hours to low-single-digit days anyway. See D47 point 5.
+
+**Item 4 — raw customer messages at INFO.** Grepped, not assumed:
+`logger\.(info|debug|warning|error)\(.*(message|msg|content)` across
+`app/`. Found 7 hits; 3 already at `.debug()` (`ai_service.py`'s
+`extract`/email-regex/`_extract_time` diagnostics — correctly gated
+already, left alone) and 4 at `.info()` with raw or `[:60]`-truncated
+customer message content: `chat.py:144` (`[ENTRY]`, full message),
+`chat.py:162` (`[booking]`, first 60 chars), `chat.py:1061`
+(`[SC2-ENTRY]`, full message), `ai_service.py:474` (`[extract]
+find_matching_day`, first 60 chars). All 4 changed to `.debug()`.
+
+While writing the proof test, found a materially bigger, separate defect:
+every module's `logger = get_logger(__name__)` returns a logger object
+(`"app.routers.chat"` etc.) that is NOT a descendant of `"flowzy"`, the
+only logger `setup_logging()` attaches handlers or a level to. Verified
+directly, not inferred: `logging.getLogger("app.routers.chat")
+.getEffectiveLevel()` → 30 (WARNING, inherited from Python's unconfigured
+root logger); an `.info()` call on it produces no output at all, anywhere;
+a `.warning()` call reaches stderr only via Python's `lastResort` handler,
+unformatted. Consequence: essentially all `app/services`/`app/routers`
+logging — not just customer messages, everything below WARNING, and even
+WARNING/ERROR land unformatted on stderr instead of in the JSON files —
+was already failing to reach `logs/*.log` before this session, for a
+reason nobody had checked. This makes the "no raw message at INFO"
+acceptance criterion true today for an accidental reason, not (until this
+session) a designed one — the `.debug()` fix is still correct and now the
+actual, intended reason. Not fixed (touches every module in `app/`, out of
+a retention task's scope) — filed as a Finding
+(BACKEND-STATE.md's Findings section) and as D47 point 7; BACKEND.md's
+defect #3 correction covers it too.
+
+Proof test: `tests/harness/test_t7_2_no_raw_message_at_default_log_level.py`
+drives one conversation (via `Conversation`, `freeze_today` for the day-
+matching turn) with a unique marker string threaded through all 4 former
+sites — a fresh-intent turn, a mid-collecting turn, the day-matching turn,
+and a non-affirmation message at phase=="scheduling" (SC2-ENTRY's own
+trigger condition, same shape as `test_s8_email_corrected_after_
+confirmation.py`'s flow). Asserts no `caplog` record at INFO or above
+contains the marker, AND at least one DEBUG record does — the second
+assertion exists so the first one can't pass vacuously (code never
+executing looks identical to code executing and being correctly
+suppressed; only the DEBUG-side check tells them apart).
+
+**GDPR erasure response shape.** `main.py`'s `gdpr_delete_customer`
+(`/gdpr/delete-customer/{client_id}/{email}`) was missing the `"message"`
+key `test_api.py::TestGDPREndpoints::test_delete_customer_data` asserts on
+— one of D17's two named baseline failures, GDPR-adjacent, and the task
+prompt explicitly invited fixing it here. Added
+`"message": f"Deleted {n} appointments and {m} chat sessions."` alongside
+the pre-existing `"deleted"`/`"note"` keys — additive, nothing removed.
+T4.5's per-tenant erasure contract
+(`test_t4_3_same_email_two_tenants_gdpr_erasure.py`, asserts on
+`body["deleted"][...]`, never `"message"`/`"note"`) re-run as part of the
+full suite, unaffected. Baseline arithmetic recorded in D17's own update
+block, not just here: "2 failed, 742 passed, 6 skipped" → "1 failed, 748
+passed, 8 skipped, 0 xfailed."
+
+**D5 verification.** Traced by hand: nothing on the request path changed
+(4 logging-level downgrades, one unrelated endpoint's response shape, a
+background loop's body) — no new branch, no new GPT call site. Re-ran
+`TestD5ZeroGptCallsPreserved` directly:
+`pytest tests/test_t07_defects.py -k TestD5ZeroGptCallsPreserved -q` →
+`1 passed`.
+
+Did not: build a scheduler (T7.5's own gate, untouched); restructure
+`chat.py` beyond the 2-line loop-body addition described above; write any
+legal or privacy-policy text (D3); touch any `clients/{id}/` config
+folder; add a migration (no new column — both retention queries reuse
+existing `created_at`/`appointment_date`, so none was needed).
+
+Verified: `pytest -q` → `1 failed, 748 passed, 8 skipped, 0 xfailed, 2867
+warnings in 215.18s`. Arithmetic: 742 (Session 43 baseline) + 1 (the GDPR
+test moving from failed to passed) + 5 new T7 tests that run under the
+default SQLite backend (`test_t7_1_retention_cleanup.py`: 4 of its 6, the
+other 2 being `postgres_only` and skipped here; `test_t7_2_no_raw_
+message_at_default_log_level.py`: 1) = 748. Skipped: 6 + 2 (the same 2
+`postgres_only` tests) = 8. The one remaining failure,
+`test_production_ready.py::TestRateLimiting::test_rate_limit_headers`, is
+unchanged and untouched — D17's floor moves from 2 named failures to 1.
+`FLOWZY_TEST_DB_BACKEND=postgres pytest tests/harness -q` (container
+`flowzy-pg`) → `227 passed` (221 pre-existing + 6 new, including both
+concurrency tests running for real) — no regressions.
+
+Updated `docs/BACKEND-STATE.md` (this entry; Current position; Task
+status; Environment-facts table; a new Findings entry for the logging-
+hierarchy defect), `docs/BACKEND-FACTS.md` (§3 data inventory, §6 open
+questions, §7 infrastructure facts — both retention periods now "decided
+and enforced," `cleanup_usage.py` and log-rotation facts added, Railway
+log retention marked as needing Dobre's dashboard check), `docs/BACKEND.md`
+(defect #3 corrected in place), and `docs/BACKEND-DECISIONS.md` (D47; D17
+updated with the new baseline).
+
+Open questions: none blocking T7 itself. Railway log retention could not
+be determined from the repo — needs Dobre to check the dashboard and
+report the number back into `docs/BACKEND-FACTS.md`. The logging-hierarchy
+defect (Finding above) and the two Findings T6 left open (availability-
+computation defect, no Calendar reconnect flow) are all reported, not
+resolved — any could become its own task.
+
+### Session 45 — 2026-08-22 — T7.1 (logging hierarchy)
+
+Read `app/utils/logger.py`'s `setup_logging()` and `get_logger()` in full
+before changing anything, per the task's own instruction to report the
+cause first. Confirmed the hypothesis directly rather than assuming it:
+`get_logger(name)` returned `logging.getLogger(name)` unmodified;
+`__name__` at nearly every call site (e.g. `"app.routers.chat"`) is not a
+descendant of `"flowzy"`, the only logger `setup_logging()` configures.
+`getEffectiveLevel()` on `get_logger("app.routers.chat")` returned 30
+(WARNING) before any change — confirmed with a throwaway script, not
+inferred from reading the code alone. Not a `propagate=False` issue
+(grepped `app/`, no hits) and not `logging.disable()` (same).
+
+**The fix.** `get_logger()` namespaces any name other than `"flowzy"`
+itself under `"flowzy."` (`app/utils/logger.py:157-171`). No call site
+touched — every module's own `logger.info(...)`/`.debug(...)`/etc. calls
+mean exactly what their authors wrote; only where those calls end up
+changed, because the logger object they run on is now a real `"flowzy"`
+descendant instead of an orphaned same-prefix name. Verified against the
+real handlers, not just Python's bookkeeping: read `logs/errors.log`
+before and after a `.error()` call from a service-namespaced logger,
+confirmed the marker landed there as a JSON line with the correct
+`logger`/`level`/`message` fields. `tests/test_t71_logging_hierarchy.py`
+(5 new tests) pins the namespacing, effective-level inheritance, INFO
+reaching `caplog`, and ERROR reaching the real file handler.
+
+**The PII re-audit.** Grepped every `logger\.(info|debug|warning|error|
+critical|exception)\(` call in `app/` and `main.py` (broader than T7's
+own `message|msg|content` pattern — this pass also checked name/email/
+phone) and read each one's context. Found and fixed:
+- `chat.py`'s `[booking] Extracted: {extracted}` (`chat.py:459` — line
+  numbers shifted slightly by this session's own edits) — `extracted` is
+  whatever field(s) `extract_all_fields()` just pulled from the customer's
+  message, including `name`/`email` verbatim. `.info()` → `.debug()`.
+- Five sites in `email_service.py` — `send_confirmation()`'s invalid-
+  format warning and its `[MOCK]`/real-send confirmations (customer's own
+  `to` address), `send_owner_alert()`'s three equivalents (business
+  owner's contact address), `send_reminder()`'s `[MOCK]` line. All
+  `.info()`/`.warning()` → `.debug()`.
+- `main.py`'s GDPR-erasure log line (`🗑️ GDPR deletion for {email}: ...`)
+  — the customer's own email, in the erasure endpoint itself. Distinct
+  from the other three: `main.py` calls `setup_logging()` directly and
+  gets the real `"flowzy"` logger, so this was **already live in
+  production**, unaffected by the hierarchy bug — an independently
+  pre-existing leak the re-audit caught, not something the fix newly
+  surfaced. `.info()` → `.debug()`.
+- A structural class, not one call site: no `hide_parameters` setting on
+  the SQLAlchemy engine (`app/database.py`) meant `StatementError.__str__`
+  includes bound parameter *values*. Several
+  `except Exception as e: logger.error(f"...{e}")` sites wrap DB writes
+  carrying customer name/email/phone
+  (`appointment_service.create_appointment()`'s own outer catch-all among
+  them) — with the hierarchy fix making these `.error()` calls real
+  output, an unhandled DB error there would put raw customer PII into
+  `logs/errors.log`. Fixed with `hide_parameters=True` on the engine
+  (`app/database.py:42-54`) — hides parameter values from both exception
+  messages and `echo` logging everywhere, keeps the statement shape
+  visible. The one change this session that is not a per-call-site level
+  change — a level change cannot close a leak that's in the exception's
+  own value, and these must stay at ERROR for real operational visibility.
+
+Two residual, lower-probability vectors found and left unfixed (would need
+content changes the task's "level changes only" constraint doesn't
+license): `smtplib.SMTPRecipientsRefused` could rarely embed a recipient
+address (`email_service.py`, `appointment_service.py`'s email-failure
+catch); Google Calendar `HttpError`/`RefreshError` strings could
+theoretically echo request-body content (`calendar_service.py`,
+`appointment_service.py`'s calendar-failure catches), though the Calendar
+API's own error responses typically don't. Filed as Findings, not fixed.
+
+Two new tests prove the end state directly, no `caplog.set_level`
+override — the app's genuine default:
+`tests/harness/test_t71_no_pii_at_default_level.py`'s
+`test_no_customer_pii_in_caplog_at_genuine_default_level` and
+`test_no_customer_pii_in_the_real_log_files` (reads `logs/flowzy.log`/
+`logs/errors.log` directly, byte-offset diffed around one real
+conversation carrying a distinctive name/email/message marker). Both
+pass.
+
+**A real bug found in T7's own test, fixed — not patched around.**
+`tests/harness/test_t7_2_no_raw_message_at_default_log_level.py` started
+failing on Postgres only, after the `get_logger()` fix landed (`227
+passed` under T7's Postgres run → this one Postgres failure appeared).
+Reproduced in isolation on both backends to rule out test-order pollution
+before diagnosing further (SQLite: pass; Postgres: fail — genuinely
+backend-dependent). Root-caused by printing every captured record: the
+test's `caplog.set_level(logging.DEBUG)` has no `logger=` argument, so it
+only elevates ROOT. Before this session, that was enough —
+`"app.routers.chat"` (unnamespaced) resolved through the otherwise-
+unconfigured root, so forcing root to DEBUG forced it too, and the test
+genuinely captured real `.debug()` records. After the fix,
+`"flowzy.app.routers.chat"` resolves through `"flowzy"` first — which has
+its own explicit `LOG_LEVEL=INFO` — and resolution stops there,
+never reaching root; the bare root override stopped doing anything to it.
+On Postgres, `debug_hits` came back completely empty — correct, if
+unwelcome, behavior exposing the test's own now-broken override. It kept
+passing on SQLite anyway: printing every record showed 984 stray
+`aiosqlite` DEBUG records (that driver logs every cursor execute call
+including bound parameters, independent of SQLAlchemy's `echo`/
+`hide_parameters`, which only govern the separate `sqlalchemy.engine`
+logger) — the test's marker, embedded in the stored chat message JSON on
+every write to `chat_sessions`, showed up inside one of them by chance.
+The test's `debug_hits` filter never checked which logger emitted a
+record, so it was satisfied by the wrong one. Fixed:
+`caplog.set_level(logging.DEBUG, logger="flowzy")` (the only mechanism
+that still works) plus restricting `debug_hits` to `"flowzy."`-prefixed
+loggers, so an unrelated library's own output can never satisfy this
+assertion by coincidence again, on either backend. Confirmed fixed on
+both: SQLite and Postgres, isolated runs, both green.
+
+**D5 verification.** Traced by hand: no request-path logic changed (level
+downgrades, one engine-config flag, no branch/behavior change). Re-ran
+`TestD5ZeroGptCallsPreserved` directly — passes.
+
+Did not: touch the remaining known-red failure
+(`test_rate_limit_headers`); restructure `chat.py`; change what any module
+logs beyond the level changes and the one engine-level `hide_parameters`
+flag described above.
+
+Verified: `pytest -q` → `1 failed, 755 passed, 8 skipped, 0 xfailed, 2967
+warnings in 291.99s`. Arithmetic: 748 (Session 44 baseline) + 7 new tests,
+all running under the default SQLite backend
+(`test_t71_logging_hierarchy.py`: 5, `test_t71_no_pii_at_default_level.py`:
+2) = 755. Skipped unchanged at 8 (no new `postgres_only` tests this
+session). The one known-red failure is unchanged.
+`FLOWZY_TEST_DB_BACKEND=postgres pytest tests/harness -q` (container
+`flowzy-pg`) → `229 passed` (227 + the 2 new
+`test_t71_no_pii_at_default_level.py` tests, which run on both backends,
+no `postgres_only` marker needed since they don't test concurrency) — no
+regressions.
+
+Updated `docs/BACKEND-STATE.md` (this entry; Current position; Task
+status — T7.1 added; the logging-hierarchy Finding marked RESOLVED with a
+pointer here) and `docs/BACKEND-DECISIONS.md` (D48; D47 point 7 corrected
+with a pointer to D48).
+
+Open questions: none blocking. The two residual SMTP/Calendar exception-
+string vectors (Findings above) and the two T6 Findings remain open —
+any could become their own task. Railway log retention is still pending
+Dobre's dashboard check (unchanged from Session 44).

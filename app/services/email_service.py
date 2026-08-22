@@ -115,11 +115,12 @@ Vă așteptăm!
         to = appointment_data.get('customer_email', '')
         
         if not is_valid_email(to):
-            logger.warning(f"[{self.client_id}] Invalid email format: {to}")
+            # T7.1 (D48): customer email - DEBUG only.
+            logger.debug(f"[{self.client_id}] Invalid email format: {to}")
             return False
-        
+
         if not self.enabled:
-            logger.info(f"📧 [{self.client_id}] [MOCK] Email to {to}")
+            logger.debug(f"📧 [{self.client_id}] [MOCK] Email to {to}")
             return True
 
         subject = self.template.get(
@@ -135,8 +136,9 @@ Vă așteptăm!
         )
         
         if success:
-            logger.info(f"✅ [{self.client_id}] Email sent to {to}")
-        
+            # T7.1 (D48): customer email - DEBUG only.
+            logger.debug(f"✅ [{self.client_id}] Email sent to {to}")
+
         return success
     
     async def send_owner_alert(self, to: str, subject: str, body: str) -> bool:
@@ -153,11 +155,13 @@ Vă așteptăm!
         the time this is called — a failed send here is a lost
         notification, not a duplicate risk."""
         if not is_valid_email(to):
-            logger.warning(f"[{self.client_id}] Invalid owner contact email: {to}")
+            # T7.1 (D48): owner's own contact email - DEBUG only, same
+            # posture as the customer-facing sites above.
+            logger.debug(f"[{self.client_id}] Invalid owner contact email: {to}")
             return False
 
         if not self.enabled:
-            logger.info(f"📧 [{self.client_id}] [MOCK] Owner alert to {to}: {subject}")
+            logger.debug(f"📧 [{self.client_id}] [MOCK] Owner alert to {to}: {subject}")
             return True
 
         loop = asyncio.get_running_loop()
@@ -167,7 +171,8 @@ Vă așteptăm!
         )
 
         if success:
-            logger.info(f"✅ [{self.client_id}] Owner alert sent to {to}")
+            # T7.1 (D48): owner's own contact email - DEBUG only.
+            logger.debug(f"✅ [{self.client_id}] Owner alert sent to {to}")
 
         return success
 
@@ -191,7 +196,8 @@ Vă așteptăm!
 {self.business_name}"""
         
         if not self.enabled:
-            logger.info(f"📧 [MOCK] Reminder to {appointment.customer_email}")
+            # T7.1 (D48): customer email - DEBUG only.
+            logger.debug(f"📧 [MOCK] Reminder to {appointment.customer_email}")
             return True
         
         loop = asyncio.get_running_loop()

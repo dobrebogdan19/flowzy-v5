@@ -495,13 +495,18 @@ async def gdpr_delete_customer(
 
         await db.commit()
 
-        logger.info(
+        # T7.1 (D48): the customer's own email, in the erasure endpoint's
+        # own log line - was already reaching logs/flowzy.log before this
+        # session (main.py's logger is "flowzy" directly, never affected
+        # by the hierarchy bug this session otherwise fixed). DEBUG only.
+        logger.debug(
             f"🗑️ GDPR deletion for {email}: "
             f"{deleted_appointments} appointments, {deleted_sessions} sessions deleted"
         )
 
         return JSONResponse({
             "success": True,
+            "message": f"Deleted {deleted_appointments} appointments and {deleted_sessions} chat sessions.",
             "deleted": {
                 "appointments": deleted_appointments,
                 "chat_sessions": deleted_sessions,
