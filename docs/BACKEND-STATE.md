@@ -9,7 +9,59 @@ Append. Do not rewrite history. Do not delete entries.
 
 ## Current position
 
-**Active task:** none — **T5 (message quota) is done, Session 41-42.**
+**Active task:** none — **T6 (calendar failure modes) is done, Session 43.**
+Dobre's decision (keep the row, mark it, notify the owner — not fail the
+booking, not change what the customer sees) implemented end to end.
+`Appointment.calendar_sync_failed_at` (nullable `DateTime`, migration
+`011`, mirrors the `confirmation_email_sent` pattern) is set whenever
+`create_event()` either raises after retries/immediately, or returns falsy
+with no exception at all — the second shape (a token dead before
+`_authenticate()` ever gets that far — `self.service` stays `None`,
+nothing downstream raises) is the more serious one and the one Dobre
+specifically flagged as needing its own handling, since narrowing the
+`except Exception` clauses alone does not touch a path that never threw
+anything. Exception taxonomy verified against the installed
+`google-api-python-client 2.188.0`/`google-auth 2.47.0` source directly
+(constructing real `HttpError`/`RefreshError` instances and reading
+`google.oauth2._client._handle_error_response`), not assumed — mapped to
+three owner-facing categories (revoked/expired token incl. a refresh
+failure, timeout, generic server error); where a revoked token and an
+HttpError 401/403 can't be told apart by type alone, they share a
+category rather than inventing a distinction. The pre-existing `@retry`
+decorator on `CalendarService.create_event()` was proved dead code (a
+forced `HttpError` produced exactly 1 call, 0s elapsed — the function's
+own `except` swallowed everything and returned `None`, so tenacity never
+saw a failure). Fixing the swallow wasn't enough by itself: retry now
+lives as a wrapper at the call site in `appointment_service.py`, not
+decorated onto `CalendarService` — `CalendarFake` replaces that whole
+object in every harness test (D29), so a class-level decorator would
+never execute when a test exercises the fake, making retry count
+unprovable through the only seam this codebase tests calendar behaviour
+through. Non-retryable failures (401/403, `RefreshError(retryable=False)`)
+are attempted exactly once, proven by test, not assumed. Availability
+fetch's existing "fall back to no slots" behaviour is unchanged; the
+failure is now logged with its category, distinguishable from a
+genuinely empty result (which logs nothing) — mostly fixed at
+`get_busy_slots()` itself, since that function already swallows every
+per-call failure before it can reach `chat.py`'s own `except`, which in
+practice now only ever fires for the outer `asyncio.wait_for(8.0)` guard
+itself. Two Findings filed, not fixed (both out of T6's declared scope):
+(1) when `self.service` is `None`, `get_busy_slots()` returns `[]`
+(no busy events), which `get_available_slots()` reads as *every*
+working-hour slot being free — a dead token doesn't just hide "no
+slots", it makes the bot actively offer times that may already be
+taken; a real fix touches availability-computation logic, not failure
+surfacing. (2) there is no self-service way for a business owner to
+reconnect Google Calendar — today Dobre has to intervene in the database
+by hand; fine at zero clients, not at ten. Owner-alert copy (RO/EN, 3
+`{reason}` phrases) approved by Dobre in the same session the draft was
+written — no separate approval round needed this time. 14 new tests
+across 3 new `tests/harness/` files; `TestD5ZeroGptCallsPreserved` traced
+by hand and re-run directly — still passes (the new owner-alert email is
+a silent side effect of that test's own pre-existing calendar setup, not
+a GPT call). See D46 and Session 43's log entry.
+
+**Previously: T5 (message quota) is done, Session 41-42.**
 Dobre's five decisions all implemented: the boundary message is now the
 approved "call us at {phone}" wording (not the old "contact the
 administrator" text); a booking already `collecting`/`scheduling` when the
@@ -1134,7 +1186,7 @@ verification repeated there before this is truly done end-to-end.
 | T4 | done | Session 39 (added + done) | Isolation proven over HTTP: 7 new test files in `tests/harness/` (`test_t4_1`..`test_t4_7`, 95 tests), all against real `clients/` folder configs (`two_tenant_clients` + `demo_professional_en_client`). Route inventory (below) found no cross-tenant leak; two Findings filed (cancel/complete's pre-existing no-auth, `GET /demo/{client_id}` undocumented-public) and one Postgres-only input-validation Finding (NUL-byte `client_id`). All three closed by T4.5. See D43 and Session 39's log entry |
 | T4.5 | done | Session 40 (added + done) | Closed all three T4 Findings: `verify_client_key` added to cancel/complete (Gap 1, D44), `validate_client_id_shape()` (`app/auth.py`) added to every route taking a `client_id` — 404 instead of 500 on a malformed value, on both backends (Gap 3), `GET /demo/{client_id}` added to the deliberately-public list with a one-line reason (Gap 2). No browser caller of cancel/complete exists (`static/widget.js` grepped directly) — safe to add auth, no STOP triggered. 23 new tests (`test_t45_1_cancel_complete_auth.py`, `test_t45_2_client_id_shape_validation.py`) plus 2 net new in `test_t4_5_...py` (NUL byte folded back into its normal sweep); `test_t4_4_cross_tenant_every_route.py::TestCrossTenantCancelComplete` updated to send a real key, per the regression rule — it was encoding the now-closed gap. See D44 and Session 40's log entry |
 | T5 | done | Session 41 (added + done), Session 42 (owner-alert copy approved) | Message-quota boundary implemented per Dobre's 5 decisions: `MESSAGE_LIMIT_EXCEEDED` replaced with the approved phone-number wording; owner alert emails (80%/100%, once per period via a conditional-UPDATE flag on `Usage`, migration `010`) wired end to end with Dobre-approved copy (Session 42), including a new `{reset_date}` computation; calendar-month reset confirmed (pre-existing, tested with a frozen clock); mid-booking (`phase in ("collecting","scheduling")`) completes past the boundary via a new read-only `SessionService.peek_active_session()`; `UsageService.increment_messages()` rewritten as a single atomic `INSERT...ON CONFLICT DO UPDATE...RETURNING`, committed immediately — fixes both the lost-update race and the Session-37-found full-request serialization. 15 new tests across 7 files in `tests/harness/` (`test_t5_1` through `test_t5_7`, 2 of them `postgres_only` and proven for real) plus 4 new pinned wording tests in `tests/test_messages.py` (19 total). See D45 and Session 41/42's log entries |
-| T6 | not started | — | approval gate on failure surfacing mechanism |
+| T6 | done | Session 43 (added + done) | Calendar failure modes: keep-row/mark/notify-owner (Dobre's decision) implemented for both raising and silent-falsy (`create_event()` returning `None`, no exception — Shape A/token-refresh-dead-before-any-call, the more serious of the two) calendar-write failures; `Appointment.calendar_sync_failed_at` (nullable DateTime, migration `011`); exception types verified against installed `google-api-python-client`/`google-auth` source (not memory) and mapped to 3 owner-facing categories; retry (3 attempts, exponential 1-5s backoff) moved from a dead `@retry` decorator on `CalendarService.create_event()` to a call-site wrapper in `appointment_service.py` — decorating the real class never ran under the harness, which replaces the whole object with `CalendarFake` (D29); non-retryable failures (401/403, `RefreshError(retryable=False)`) attempt once. Availability-fetch fallback behaviour unchanged, now logged distinguishably; a second, larger, NOT-fixed defect found and filed as a Finding (a dead token makes every slot read as available, not just "no slots"). Owner-alert copy approved by Dobre in the same session (no draft/final split needed). A second Finding filed: no self-service Google Calendar reconnect flow exists — Dobre must intervene by hand. 14 new tests, 3 new files in `tests/harness/`. See D46 and Session 43's log entry |
 | T7 | not started | — | approval gate on retention periods; produces the legal numbers. Scope expanded per D13: must implement/enforce 30-day `ChatSession` retention, not just propose it |
 | T7.5 | not started | — | approval gate on scheduling mechanism; strictly after Postgres migration — see D14 |
 | T7.6 | not started | — | Professional tier only; independent of T7.5 — see D13 and the open questions logged in T7.6's roadmap entry |
@@ -7465,3 +7517,87 @@ original DRAFT framing is superseded, not silently deleted).
 Open questions: none new. Session 41's remaining open items (S27's now-
 unnecessary monkeypatch bypass, `app/config.py`'s dead settings) are
 unchanged by this addendum.
+
+### Session 43 — 2026-08-22 — T6 (calendar failure modes)
+Did: implemented Dobre's keep-row/mark/notify-owner decision for a
+confirmed booking whose Google Calendar write fails. `Appointment.
+calendar_sync_failed_at` (nullable `DateTime`, migration `011_add_
+calendar_sync_failed_at`). Verified the exception taxonomy against the
+installed `google-api-python-client 2.188.0`/`google-auth 2.47.0` source
+directly (constructed real `HttpError`/`RefreshError` instances, read
+`google.oauth2._client._handle_error_response`) — not from memory, closing
+the gap T1/D29 both flagged. Mapped to 3 owner-facing categories
+(`revoked_token`, `timeout`, `server_error`); `categorize_calendar_
+failure()`/`is_retryable_calendar_error()` in `calendar_service.py`.
+Narrowed the four `except Exception` clauses D29 named (`chat.py`×2,
+`appointment_service.py`×2: `is_slot_available`, `create_event`) — logging
+now names the category everywhere; `chat.py`'s two sites edited in place,
+not restructured. Handled both failure shapes: `create_event()` raising
+(after retries or immediately) and `create_event()` returning falsy with
+NO exception at all (a token dead before `_authenticate()` gets anywhere —
+the more serious shape, since narrowing except-clauses alone can't touch a
+path that never throws). Proved the pre-existing `@retry` decorator on
+`create_event()` was dead code (1 call, 0s elapsed, forced `HttpError`) —
+fixing the internal swallow wasn't sufficient by itself, since `tests/
+harness/`'s `CalendarFake` replaces the whole `CalendarService` object
+(D29), so a class-level decorator never runs under the harness; moved
+retry to a new call-site wrapper in `appointment_service.py`
+(`_create_calendar_event_with_retry`), 3 attempts/exponential 1-5s
+backoff (unchanged numbers), non-retryable failures (401/403,
+`RefreshError(retryable=False)`) attempted exactly once — both counts
+asserted by test against `CalendarFake.create_event_call_count`, not
+assumed. `CalendarFake` itself changed: real `HttpError`/`RefreshError`
+instances (not proxy types) so the categorization/retry predicates are
+actually exercised; `is_slot_available()`/`get_next_available_days()` no
+longer raise identically to `create_event()` — an earlier draft that did
+was a false positive (the booking aborted at the availability re-check,
+never reaching `create_event()` at all) — matching that real
+`get_busy_slots()` already swallows every per-call failure internally, so
+only the outer `asyncio.wait_for(8.0)` (== `"timeout"` mode) can still
+raise from the read side. Added `set_create_event_no_token()`
+(Shape A) and `create_event_call_count`. Owner-alert copy (RO/EN, 3
+`{reason}` phrases, `OWNER_CALENDAR_SYNC_FAILED`/`_SUBJECT` +
+`CALENDAR_FAILURE_REASON_*` in `app/messages.py`) approved by Dobre in the
+same session it was drafted — reuses `EmailService.send_owner_alert()`
+(D45's seam), no second sending path, no `{business_phone}` (this email
+goes to the business). 14 new tests, 3 new files (`tests/harness/
+test_t6_1_calendar_retry_and_backoff.py`, `test_t6_2_calendar_sync_
+failed_marker_and_owner_email.py`, `test_t6_3_availability_fetch_
+logging.py`).
+Did not: fix Finding 1 (a dead/failing token makes `get_available_slots()`
+compute *every* working-hour slot as free, not just "no slots" — an
+availability-*computation* change, larger than this task's scope). Did
+not build a self-service Google Calendar reconnect flow (Finding 2 — none
+exists; a dead token requires Dobre's direct DB intervention today). Did
+not restructure `chat.py` (T1.5 still gates that). Did not touch the
+customer-facing confirmation text.
+Broke and fixed: nothing broken by application code — one harness test
+(`test_t5_7_quota_concurrent_atomic_increment.py::test_a_slow_neighbor_
+does_not_block_a_concurrent_increment`, unrelated to T6, a real-timing
+concurrency proof) failed once on Postgres while two full suites were
+running concurrently on this machine; passed cleanly in isolation and on
+a clean full re-run of `tests/harness` (220 passed) — transient
+environmental flakiness under load, not a regression, not touched.
+Verified: `pytest -q` → `2 failed, 742 passed, 6 skipped, 0 xfailed`.
+Arithmetic: 728 (Session 42 baseline) + 14 new T6 tests = 742. Both
+known-red failures unchanged (`test_api.py::TestGDPREndpoints::test_
+delete_customer_data`, `test_production_ready.py::TestRateLimiting::
+test_rate_limit_headers`). `TestD5ZeroGptCallsPreserved` re-run directly,
+in isolation — still passes; traced by hand: its booking flow only ever
+patches `chat.py`'s calendar binding, so `appointment_service.py`'s own
+`get_calendar_service()` call reaches the real, credential-less
+`CalendarService` — `create_event()` returns falsy with no exception
+(Shape A), which now sends a silent owner-alert email as a side effect
+(harmless — the test asserts GPT call count and booking success, not
+email count). `FLOWZY_TEST_DB_BACKEND=postgres pytest tests/harness -q` →
+`220 passed` (206 Session-41 baseline + 14 new), clean run, no
+`postgres_only` regressions. Migration chain verified on a fresh SQLite
+DB (`alembic upgrade head` — reaches `011_add_calendar_sync_failed_at`,
+column confirmed present) and on the real `flowzy-pg` Postgres 16
+container (`alembic upgrade head` then `alembic downgrade base`, both
+clean — container left in its pre-verification empty state).
+Updated `docs/BACKEND-STATE.md` (this entry; Current position; Task
+status) and `docs/BACKEND-DECISIONS.md` (D46).
+Open questions: none blocking. Finding 1 (availability-computation defect)
+and Finding 2 (no reconnect flow) are both reported, not resolved — either
+could become its own task.

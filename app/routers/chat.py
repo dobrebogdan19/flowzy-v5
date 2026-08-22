@@ -31,6 +31,7 @@ from app.services import (
     ClientService, UsageService, AppointmentService,
     get_ai_service, get_calendar_service
 )
+from app.services.calendar_service import categorize_calendar_failure
 from app.services.session_service import SessionService, get_booking_state, DEFAULT_BOOKING_STATE
 from app.services.ai_service import (
     is_booking_intent, extract_all_fields, _is_abort, _is_simple_affirmation, _extract_time,
@@ -209,8 +210,17 @@ async def chat(
                         _diag(f"[SLOTS] Slots for selected day ({_selected_day}): {_slots_for_day}")
                         _diag(f"[SLOTS] Number of slots for selected day: {len(_slots_for_day)}")
                     except Exception as e:
-                        logger.warning(f"[booking] Calendar fetch error: {e}")
-                        _diag(f"[SLOTS] ERROR fetching calendar: {e}")
+                        # T6 (D46): behaviour unchanged (still falls back to
+                        # "no slots"), but the category is now in the log so
+                        # a dead token doesn't read identically to a
+                        # genuinely fully-booked window. In practice most
+                        # calendar-originated failures never reach this
+                        # except — calendar_service.get_busy_slots() already
+                        # swallows and logs them one layer down (see D46) —
+                        # this mainly catches the 8s wait_for timeout itself.
+                        category = categorize_calendar_failure(e)
+                        logger.warning(f"[booking] Calendar fetch error ({category}, {type(e).__name__}): {e}")
+                        _diag(f"[SLOTS] ERROR fetching calendar ({category}): {e}")
                         available_days = []
 
                 # DONE → block every message EXCEPT one carrying booking intent
@@ -371,8 +381,12 @@ async def chat(
                                 )
                                 _diag(f"[SLOTS] Available days fetched (idle→collecting): {len(available_days)} days")
                             except Exception as e:
-                                logger.warning(f"[booking] Calendar fetch (idle→collecting): {e}")
-                                _diag(f"[SLOTS] ERROR fetching calendar (idle→collecting): {e}")
+                                # T6 (D46): see the twin except block above —
+                                # same reasoning, same category tag, same
+                                # unchanged fallback behaviour.
+                                category = categorize_calendar_failure(e)
+                                logger.warning(f"[booking] Calendar fetch (idle→collecting) ({category}, {type(e).__name__}): {e}")
+                                _diag(f"[SLOTS] ERROR fetching calendar (idle→collecting) ({category}): {e}")
                                 available_days = []
 
                 # COLLECTING → extract all fields from message

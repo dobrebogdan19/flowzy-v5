@@ -14,8 +14,18 @@ CalendarServerError) even though every call site in `app/` currently catches
 them identically via bare `except Exception` (see D29 and the T1b report's
 Finding) - future call sites may distinguish them, and a fake that already
 raises realistic types costs nothing today.
+
+T6 (D46): D29's "future call sites may distinguish them" arrived. CalendarAuthError
+and CalendarServerError now raise the REAL google.auth.exceptions.RefreshError /
+googleapiclient.errors.HttpError (not proxies) - app/services/calendar_service.py's
+new retry predicate and categorize_calendar_failure() do isinstance checks against
+the real types, so the fake has to raise the real types for those tests to prove
+anything. CalendarTimeout is untouched - it already subclassed the real TimeoutError.
 """
 from types import SimpleNamespace
+
+from googleapiclient.errors import HttpError
+from google.auth.exceptions import RefreshError
 
 
 class OpenAIScriptExhausted(RuntimeError):
@@ -29,14 +39,21 @@ class CalendarTimeout(TimeoutError):
     pass
 
 
-class CalendarAuthError(RuntimeError):
-    pass
+class CalendarAuthError(RefreshError):
+    """T6 (D46): a real RefreshError, retryable=False by default - matches
+    what google.oauth2._client._handle_error_response raises for a revoked/
+    invalid_grant refresh token (verified against the installed package,
+    not assumed). Pass retryable=True to model a transient token-endpoint
+    error instead."""
+    def __init__(self, message: str, retryable: bool = False):
+        super().__init__(message, retryable=retryable)
 
 
-class CalendarServerError(RuntimeError):
-    def __init__(self, status: int, message: str):
-        super().__init__(message)
-        self.status = status
+def _fake_http_error(status: int, message: str) -> HttpError:
+    """T6 (D46): a real googleapiclient.errors.HttpError - verified this
+    constructs and __repr__'s cleanly with a SimpleNamespace resp (HttpError
+    only reads resp.status; see D46)."""
+    return HttpError(SimpleNamespace(status=status, reason=message), message.encode("utf-8"))
 
 
 class _FakeCompletions:
@@ -121,6 +138,24 @@ class CalendarFake:
         self._next_event_id = 1
         self.event_title_template = DEFAULT_EVENT_TITLE_TEMPLATE
         self.event_description_template = DEFAULT_EVENT_DESCRIPTION_TEMPLATE
+        # T6 (D46): counts every create_event() attempt, including ones that
+        # raise - a successful call and a retried-then-failed call both need
+        # to be countable so a test can assert "3 attempts" or "1 attempt"
+        # against the real @retry decorator, not assume it worked.
+        self.create_event_call_count = 0
+        # T6 (D46, addition 1 / Shape A): a token dead before any call is
+        # even attempted raises nothing anywhere in the real
+        # CalendarService - _authenticate() swallows the refresh failure,
+        # self.service stays None, and create_event() returns None with no
+        # exception (calendar_service.py: "if not self.service: return
+        # None"). Deliberately separate from `_mode`/`_maybe_raise()`
+        # (which model an exception raised AT a call site) - this models
+        # the "nothing was ever raised" shape instead, and only affects
+        # create_event(); get_next_available_days()/is_slot_available()
+        # are untouched by it, matching production (the availability side
+        # of Shape A is a separate, undischarged Finding - see D46 - not
+        # something this fake reproduces).
+        self._create_event_no_token = False
 
     # --- mode setters, chainable ---
 
@@ -147,34 +182,65 @@ class CalendarFake:
         self._server_status = status
         return self
 
+    def set_create_event_no_token(self) -> "CalendarFake":
+        """T6 (D46, Shape A): create_event() returns None, no exception -
+        availability checks are untouched (still whatever set_slots_available
+        configured), matching the production code path where a dead token
+        never raises anything, only ever returns falsy."""
+        self._create_event_no_token = True
+        return self
+
     def _maybe_raise(self):
         if self._mode == "timeout":
             raise CalendarTimeout("CalendarFake: simulated Google Calendar timeout")
         if self._mode == "auth_failure":
-            raise CalendarAuthError("CalendarFake: simulated Google Calendar auth failure (401)")
+            raise CalendarAuthError("CalendarFake: simulated Google Calendar auth failure (revoked token)")
         if self._mode == "server_error":
-            raise CalendarServerError(
+            raise _fake_http_error(
                 self._server_status,
                 f"CalendarFake: simulated Google Calendar {self._server_status}",
             )
 
     # --- CalendarService-shaped surface actually called by app/ code ---
+    #
+    # T6 (D46): NOT symmetric across these three methods, on purpose, and
+    # verified against the real CalendarService rather than assumed. Every
+    # real call site that reads from Google (get_busy_slots(), the one
+    # method both get_next_available_days() and is_slot_available() are
+    # built on) already catches HttpError/Exception INTERNALLY and returns
+    # [] - a single read never raises for a calendar-originated failure, no
+    # matter how the real Google API call fails. create_event() used to do
+    # the same (swallow, return None) but T6 changed that specifically - it
+    # now re-raises so retry/mark/notify can happen. A fake that raised
+    # identically from all three, as an earlier draft of this fake did,
+    # would abort the booking one step too early (at the availability
+    # re-check, never reaching create_event) - a false positive of exactly
+    # the kind this test suite's culture (D2, OpenAIScriptExhausted) exists
+    # to prevent. Only "timeout" is realistic to also raise from
+    # get_next_available_days(): chat.py wraps that call in its own
+    # asyncio.wait_for(timeout=8.0) covering the whole 14-day loop, which
+    # can still fire from cumulative slowness even though each individual
+    # day's read swallows its own failure - a real, if narrow, surface
+    # get_busy_slots() itself can't produce.
 
     async def get_next_available_days(self, num_days: int = 14,
                                         service_duration_minutes: int | None = None) -> list[dict]:
-        self._maybe_raise()
+        if self._mode == "timeout":
+            self._maybe_raise()
         return self._days
 
     async def is_slot_available(self, date_str: str, time_str: str,
                                  calendar_id: str = "primary",
                                  service_duration_minutes: int | None = None) -> bool:
-        self._maybe_raise()
         for day in self._days:
             if day.get("date") == date_str:
                 return time_str in day.get("slots", [])
         return False
 
     async def create_event(self, appointment_data: dict, calendar_id: str = "primary") -> str:
+        self.create_event_call_count += 1
+        if self._create_event_no_token:
+            return None
         self._maybe_raise()
         event_id = f"fake-event-{self._next_event_id}"
         self._next_event_id += 1

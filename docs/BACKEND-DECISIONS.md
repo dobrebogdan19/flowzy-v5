@@ -2150,6 +2150,231 @@ modal particle than this session's examples required.
 
 ---
 
+## D46 — T6: keep-and-notify for calendar sync failures, the marker's shape, the exception taxonomy (verified against installed packages), the dead-retry fix, and two Findings left open
+
+**Decided (the approval gate, Dobre's).** Keep the appointment row, mark it,
+notify the business owner immediately — do not fail the booking, do not
+change what the customer sees. Rejected at the gate: failing the booking
+outright (the customer has already been told it's confirmed; retracting
+that is worse than a row the business can act on), and a health-flag-only
+approach with no email (a flag nobody looks at is not a notification).
+
+**The marker.** `Appointment.calendar_sync_failed_at`, nullable `DateTime`,
+default `NULL` (migration `011_add_calendar_sync_failed_at`). Not a
+boolean: a timestamp costs nothing extra and tells a future reconciliation
+job *when* the gap started, not just that one exists. Not a status enum:
+this is a binary condition (synced or not) with a "when," not a
+multi-state workflow — exactly the shape `confirmation_email_sent`/
+`reminder_email_sent` already use on the same model. A reconciliation job
+finds affected rows via `calendar_event_id IS NULL AND
+calendar_sync_failed_at IS NOT NULL`, distinguishing "failed" from
+"client doesn't have the calendar feature enabled" (both columns `NULL`
+there).
+
+**The customer sees nothing different.** Confirmed by reading
+`appointment_service.py`: the confirmation message is built and returned
+regardless of what the calendar/email steps do afterward. Not touched.
+Proven, not assumed: `test_t6_2_calendar_sync_failed_marker_and_owner_
+email.py`'s two failure tests assert the final turn's message is
+byte-identical to `test_s1`'s clean-booking message (`AFTER_BOOKING_
+DEFAULT`, same formatting call).
+
+**Exception taxonomy — verified against the installed
+`google-api-python-client 2.188.0`/`google-auth 2.47.0` source, not
+memory.** Session 24 (T1) and D29 both flagged this as unverified.
+Verified this session by reading source and constructing real instances:
+- `googleapiclient.errors.HttpError` — raised by any `.execute()` call
+  that gets a non-2xx response. Carries `.resp.status`; `401`/`403` vs.
+  `5xx`/`429` is how a revoked-token-discovered-mid-call is told apart
+  from a generic server error at the *same* call site, by status alone.
+- `google.auth.exceptions.RefreshError` — raised by `creds.refresh()`
+  when the token endpoint rejects the refresh (a revoked/`invalid_grant`
+  token), **and** automatically from inside `google_auth_httplib2.
+  AuthorizedHttp.request()`'s own built-in "401 → refresh → retry once"
+  logic when *that* inline refresh also fails. Carries a public
+  `.retryable` property (read from `google.oauth2._client.
+  _handle_error_response`: `invalid_grant` sets `retryable=False`; a
+  transient token-endpoint 5xx sets `retryable=True`).
+- `google.auth.exceptions.TransportError` — wraps any
+  `requests.exceptions.RequestException` (including a timeout)
+  specifically during a token refresh HTTP call.
+- Builtin `TimeoutError` (Python 3.13 — `asyncio.TimeoutError` is this
+  same type since 3.11) — unwrapped, straight from `httplib2` on an
+  actual Calendar API call's own socket timeout; also what
+  `asyncio.wait_for(timeout=8.0)` raises.
+
+**Where two modes can't be told apart, they aren't forced apart.** A
+revoked token discovered mid-session can surface as *either*
+`RefreshError` (the inline auto-refresh-and-retry failed) or
+`HttpError(401/403)` (refresh succeeded or wasn't attempted, but the call
+was still rejected) — verified by reading `AuthorizedHttp.request()`
+directly, not inferred. Both map to the same owner-facing category
+(`revoked_token`) and the same email `{reason}` phrase. A token-refresh
+failure (`_authenticate()`'s own `except RefreshError`) is bucketed into
+the same category, for the same reason: from the owner's side, both mean
+"reconnect Google Calendar," and inventing a fourth category the app
+can't act on differently would be manufacturing a distinction, not
+finding one.
+
+**Two shapes of failure — only one of them raises anything.**
+- **Shape B/C (raises).** `create_event()` fails at an actual API call,
+  after `_authenticate()` succeeded. Narrowed and re-raised (was:
+  swallowed, `return None`) so the caller can categorize and mark.
+- **Shape A (raises nothing — the more serious one, and the literal
+  scenario in the task's own framing: "the calendar write fails after
+  retries, the row is kept, nobody is told").** A token already dead
+  before any call is attempted: `_authenticate()`'s refresh fails,
+  `self.service` stays `None`, and every downstream method degrades
+  silently — `get_busy_slots()` returns `[]` (line 225-ish), and
+  `create_event()` returns `None` (line 403-ish) with no exception
+  anywhere in the chain. Narrowing `except Exception` clauses does
+  **not** touch this path by construction — there is no exception to
+  narrow. Handled by treating `create_event()` returning falsy as its
+  own failure category (`revoked_token`) in `appointment_service.py`,
+  regardless of whether anything raised.
+
+**The dead-retry decorator — proved, not assumed.** `create_event()`
+carried `@retry(stop_after_attempt(3), wait_exponential(multiplier=1,
+min=1, max=5))` before this session, but its own body caught
+`HttpError`/`Exception` internally and returned `None` instead of
+re-raising — no exception ever escaped the function, so tenacity never
+saw a failure to retry. Proved directly: a forced `HttpError` produced
+**exactly 1 call, 0s elapsed**, not 3 calls with backoff.
+
+**Fixing the swallow wasn't sufficient by itself — retry moved to the
+call site.** The natural fix (re-raise, keep the `@retry` decorator on
+`CalendarService.create_event()`) was tried first and found to prove
+nothing: `tests/harness/`'s `CalendarFake` replaces the *entire*
+`get_calendar_service()` return value (D29) — `CalendarFake.create_event()`
+is a different method on a different class, never wrapped by any
+decorator on `CalendarService`. A decorator there passes every real test
+and is silently never exercised by the one seam this codebase's tests
+actually drive calendar behaviour through — discovered by writing the
+retry-count test itself (`create_event_call_count == 3` came back `1`
+against a real, running booking flow, even though the same assertion
+against `CalendarService.create_event()` directly, isolated, proved 3).
+Moved to a new `appointment_service._create_calendar_event_with_retry()`
+wrapper around `calendar_svc.create_event(...)` — applies uniformly to
+whichever object is injected, real or fake, which is also the
+architecturally correct place for it: retry is caller-side "how many
+times do we call this dependency" policy, not an implementation detail
+of one specific backend.
+
+**Retry/backoff values — unchanged from what the dead decorator already
+declared:** 3 attempts, exponential backoff `min=1, max=5` (so ~1s then
+~2s between attempts). Only retries what `is_retryable_calendar_error()`
+says is worth retrying — `HttpError` with `.resp.status` in `{429, 500,
+502, 503, 504}`, `RefreshError` with `.retryable is True`, any
+`TimeoutError`/`TransportError`. Everything else (`HttpError` 401/403,
+`RefreshError` with `.retryable is False`) is attempted exactly once —
+retrying a permanently-dead grant three times just delays the identical
+failure. Both counts proven by test against `CalendarFake`
+(`create_event_call_count`), including the negative case
+(`test_non_retryable_auth_failure_attempted_exactly_once` /
+`test_non_retryable_http_403_attempted_exactly_once`, elapsed time
+asserted `< 1.0s`) — the task's own instruction that "a retry nobody has
+measured is a guess" is why these exist as tests, not comments.
+
+**`CalendarFake` had to change to make any of this provable — and, in
+the process, got more realistic, not less.** Two changes: (1)
+`CalendarAuthError`/`CalendarServerError` now construct **real**
+`google.auth.exceptions.RefreshError`/`googleapiclient.errors.HttpError`
+instances (verified they build and `__repr__` cleanly with a
+`SimpleNamespace` `resp`), not proxy `RuntimeError` subclasses — D29's
+own "a fake that already raises realistic types costs nothing today" was
+still true, but "today" had arrived: `categorize_calendar_failure()`/
+`is_retryable_calendar_error()` do real `isinstance` checks, so a fake
+that raised look-alike types would test nothing. (2) **Not symmetric
+across `is_slot_available()`/`get_next_available_days()`/
+`create_event()` — an earlier draft that raised identically from all
+three was a false positive.** Every real call site that *reads* from
+Google (both of the first two are built on `get_busy_slots()`) already
+catches `HttpError`/`Exception` **internally** and returns `[]` — a
+single read never raises for a calendar-originated failure, no matter
+how the underlying API call fails; only `create_event()` was changed to
+stop swallowing. A fake that raised from `is_slot_available()` too made
+the booking abort one step too early, at the availability re-check,
+*never reaching* `create_event()` at all — caught building the very
+first version of the retry test (`create_event_call_count` stayed `0`
+against a `set_server_error(500)` fixture, because the booking had
+already failed with a generic error at the prior step). Fixed by
+removing `is_slot_available()`'s `_maybe_raise()` call entirely, and
+narrowing `get_next_available_days()`'s to fire only in `"timeout"` mode
+— the one failure surface `get_busy_slots()`'s own internal swallow
+*can't* absorb, because it's `chat.py`'s outer `asyncio.wait_for(8.0)`
+wrapping the whole 14-day loop, not any single call's own exception.
+Also added: `create_event_call_count` (every attempt, including ones
+that raise) and `set_create_event_no_token()` (Shape A: returns `None`,
+no exception, independent of `_mode`/availability).
+
+**Availability-fetch logging — fixed mostly at `get_busy_slots()`, not
+`chat.py`, once the above was understood.** The task's own framing
+("today those two look the same in the logs") holds only for the
+`asyncio.wait_for(8.0)` timeout — every other calendar-originated
+availability failure was *already* being swallowed one layer below
+`chat.py`'s `except Exception`, inside `get_busy_slots()` itself, which
+also logged nothing distinguishable. Added a `logger.warning` there for
+the `self.service is None` branch (Shape A) and category-tagged
+`logger.error` in its `except (HttpError, RefreshError, TransportError,
+TimeoutError)`/`except Exception` — behaviour unchanged (`[]` either
+way), only the log line differs from the genuinely-empty-result path
+(which still logs nothing). `chat.py`'s own two `except Exception`
+blocks (T1/D29's named four-call-site list) were also narrowed in place
+— same shape, one line changed to name the category — not restructured
+(T1.5 still gates any real restructuring of `chat.py`).
+
+**A larger defect found, not fixed — Finding 1.** When `self.service`
+is `None`, `get_busy_slots()` returning `[]` (no busy events) makes
+`get_available_slots()` compute *every* working-hour slot as available —
+a dead token doesn't degrade to "no slots," it degrades to "every slot
+looks free, including ones that are actually taken." This is broader
+than Shape A alone: any calendar-originated failure during a single
+availability check (not just a missing token) is swallowed the same way
+at the same layer, so the same "everything looks available" outcome
+follows from a mid-session timeout or 500 too. Not fixed — a real fix
+changes availability-*computation* semantics (what `get_available_slots`
+returns when it can't actually check), a materially different and
+larger change than narrowing exception clauses and adding a failure
+marker. Flagged per the task's own instruction to report rather than
+silently expand scope.
+
+**A second Finding, adjacent — no self-service reconnect flow exists.**
+`_authenticate()` only ever reads `client.google_token`/the pickle file;
+there is no route, endpoint, or UI anywhere in the codebase (grepped
+directly) that lets a business owner re-run Google OAuth once a token
+dies. Today, a dead token requires Dobre to intervene in the database by
+hand. Fine at zero clients; not at ten. Adjacent to T8 (key management)
+and to the admin-dashboard idea already in BACKEND-ROADMAP.md's parked
+list — not this task's to build.
+
+**Owner email — approved in the same session as drafted**, no
+draft/final split (unlike T5's). RO/EN copy plus three `{reason}`
+phrases (`CALENDAR_FAILURE_REASON_REVOKED_TOKEN`/`_TIMEOUT`/
+`_SERVER_ERROR`, `app/messages.py`). No `{business_phone}` — this email
+goes to the business, not a customer, per Dobre's explicit correction.
+Reuses `EmailService.send_owner_alert()` (D45's seam) — no second
+sending path.
+
+**Rejected.** Failing the booking on a calendar failure, and a
+health-flag with no email (both rejected at the approval gate, above).
+Decorating `@retry` back onto `CalendarService.create_event()` after
+fixing the swallow — proved untestable through the harness's own fake
+(see above). Inventing a fourth owner-facing category to separate a
+revoked token from a refresh failure, or an `HttpError` 401 from a 403 —
+the exceptions themselves don't carry that distinction cleanly enough to
+act on differently. Fixing the availability-computation defect (Finding
+1) inside this task — a materially larger change than what was scoped.
+
+**Revisit if.** A future reconciliation job is built — it's the intended
+reader of `calendar_sync_failed_at`, and this decision's "narrowest
+marker that lets it find these rows" claim should be re-checked against
+what that job actually needs once it exists. Finding 1 (availability
+shows-everything-as-free on any calendar failure) or Finding 2 (no
+reconnect flow) get picked up by a future task — both are reported, not
+resolved, here.
+
+---
+
 ## Template
 
 ```

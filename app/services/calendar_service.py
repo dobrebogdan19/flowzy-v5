@@ -11,8 +11,6 @@ from datetime import datetime, timedelta, date
 from typing import Optional, List, Dict, Any
 from concurrent.futures import ThreadPoolExecutor
 
-from tenacity import retry, stop_after_attempt, wait_exponential
-
 from app.models import Client
 from app.config import get_settings
 from app.utils.logger import get_logger
@@ -45,10 +43,56 @@ try:
     from google.auth.transport.requests import Request
     from googleapiclient.discovery import build
     from googleapiclient.errors import HttpError
+    from google.auth.exceptions import RefreshError, TransportError
     GCAL_AVAILABLE = True
 except ImportError:
     GCAL_AVAILABLE = False
     logger.warning("⚠️ Google Calendar libraries not installed")
+
+
+# T6 (D46): verified against the installed googleapiclient/google-auth
+# packages (not from memory) — see D46 for the exact source read. A revoked
+# or permanently-invalid token (HttpError 401/403, or RefreshError whose own
+# `.retryable` is False) will not succeed on a second attempt; retrying it
+# three times just delays the same outcome. Everything else (a timeout, a
+# transient 5xx/429, or a RefreshError the token endpoint itself flagged
+# retryable) is worth retrying.
+_RETRYABLE_HTTP_STATUSES = {429, 500, 502, 503, 504}
+
+
+def is_retryable_calendar_error(exc: BaseException) -> bool:
+    if GCAL_AVAILABLE and isinstance(exc, HttpError):
+        status = getattr(exc.resp, "status", None)
+        return status in _RETRYABLE_HTTP_STATUSES
+    if GCAL_AVAILABLE and isinstance(exc, RefreshError):
+        return bool(getattr(exc, "retryable", False))
+    if isinstance(exc, TimeoutError):
+        return True
+    if GCAL_AVAILABLE and isinstance(exc, TransportError):
+        return True
+    return False
+
+
+def categorize_calendar_failure(exc: BaseException) -> str:
+    """Maps a raised calendar exception to one of the three owner-facing
+    reason categories (app.messages CALENDAR_FAILURE_REASON_*). Where two
+    real failure modes cannot be told apart (a revoked token and a token
+    refresh failure both surface as RefreshError, or as HttpError 401/403
+    if the token looked valid but Google rejected it mid-call), they share
+    the same category on purpose rather than inventing a distinction the
+    exception itself doesn't carry."""
+    if GCAL_AVAILABLE and isinstance(exc, HttpError):
+        status = getattr(exc.resp, "status", None)
+        if status in (401, 403):
+            return "revoked_token"
+        return "server_error"
+    if GCAL_AVAILABLE and isinstance(exc, RefreshError):
+        return "revoked_token"
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    if GCAL_AVAILABLE and isinstance(exc, TransportError):
+        return "timeout"
+    return "server_error"
 
 # Timezone handling
 try:
@@ -184,8 +228,24 @@ class CalendarService:
                 with open(token_file, 'wb') as f:
                     pickle.dump(creds, f)
                 logger.info(f"🔄 Token refreshed for {self.client_id}")
+            except RefreshError as e:
+                # T6 (D46): the token endpoint itself rejected the refresh —
+                # verified via google.oauth2._client._handle_error_response,
+                # this is what a revoked/invalid_grant refresh token raises.
+                # `.retryable` distinguishes a dead grant from a transient
+                # token-endpoint error, but either way self.service stays
+                # unset here — a future call retries authentication from
+                # scratch, not this refresh attempt.
+                logger.error(
+                    f"❌ [{self.client_id}] Token refresh rejected (revoked/expired, "
+                    f"retryable={getattr(e, 'retryable', False)}): {e}"
+                )
+                creds = None
+            except TransportError as e:
+                logger.error(f"❌ [{self.client_id}] Token refresh failed (network/timeout): {e}")
+                creds = None
             except Exception as e:
-                logger.error(f"❌ Token refresh failed for {self.client_id}: {e}")
+                logger.error(f"❌ [{self.client_id}] Token refresh failed (unexpected {type(e).__name__}): {e}")
                 creds = None
 
         if not creds or not creds.valid:
@@ -223,6 +283,16 @@ class CalendarService:
             List of (start_minutes, end_minutes) tuples (minutes since midnight)
         """
         if not self.service:
+            # T6 (D46, addition 1): distinguishable from genuinely having no
+            # busy events — that path returns [] too, but logs nothing here.
+            # Not changed: what this returns. A dead/missing token still
+            # makes every slot read as available (a separate, larger
+            # availability-computation defect — see D46's Finding); this
+            # log line only makes the "why" visible, it does not fix that.
+            logger.warning(
+                f"⚠️ [{self.client_id}] No valid calendar token — treating "
+                f"{date_str} as having zero busy events (not a real check)"
+            )
             return []
 
         try:
@@ -258,11 +328,19 @@ class CalendarService:
 
             return busy_ranges
 
-        except HttpError as e:
-            logger.error(f"❌ [{self.client_id}] Calendar API error: {e}")
+        except (HttpError, RefreshError, TransportError, TimeoutError) as e:
+            # T6 (D46): behaviour unchanged — still returns [] (genuinely no
+            # busy events and "the check itself failed" both fall back to
+            # this), but the category is now in the log line, where before
+            # both a real 500 and a timeout logged the identical generic text.
+            category = categorize_calendar_failure(e)
+            logger.error(
+                f"❌ [{self.client_id}] Calendar availability check failed "
+                f"({category}, {type(e).__name__}) for {date_str}: {e}"
+            )
             return []
         except Exception as e:
-            logger.error(f"❌ [{self.client_id}] Error checking calendar: {e}")
+            logger.error(f"❌ [{self.client_id}] Error checking calendar ({type(e).__name__}): {e}")
             return []
 
     async def get_available_slots(self, date_str: str, calendar_id: str = 'primary',
@@ -381,10 +459,18 @@ class CalendarService:
         available = await self.get_available_slots(date_str, calendar_id, service_duration_minutes)
         return time_str in available
     
-    @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=1, max=5)
-    )
+    # T6 (D46): a @retry decorator used to live directly on this method, but
+    # it was dead code — the function's own try/except caught every
+    # exception internally and returned None instead of re-raising, so
+    # tenacity never saw a failure to retry (proved directly: a forced
+    # HttpError produced exactly 1 call, 0s elapsed, not 3 calls with
+    # backoff). Fixing the swallow wasn't enough on its own, either: retry
+    # belongs at the CALLER (appointment_service.create_appointment()), not
+    # decorated onto this specific implementation — CalendarFake replaces
+    # this whole object in every harness test (D29), so a decorator here
+    # would never run when a test exercises the fake, making retry count
+    # unprovable through the one seam this codebase actually tests through.
+    # See appointment_service.py's _create_calendar_event_with_retry().
     async def create_event(
         self,
         appointment_data: dict,
@@ -392,13 +478,18 @@ class CalendarService:
     ) -> Optional[str]:
         """
         Create event in Google Calendar.
-        
+
         Args:
             appointment_data: Dict with customer_name, service, date, time, email
             calendar_id: Google Calendar ID
-        
+
         Returns:
-            Event ID or None if failed
+            Event ID if created. None if there was never a usable token to
+            try with (nothing to retry). Raises HttpError/RefreshError/
+            TransportError/TimeoutError if the write itself failed —
+            callers decide what "the write failed" means for the
+            appointment row (T6/D46: mark it, notify the owner) and how
+            many times to retry.
         """
         if not self.service:
             logger.warning(f"⚠️ [{self.client_id}] Calendar service unavailable — no valid token, event not created")
@@ -480,12 +571,19 @@ class CalendarService:
             )
             return event_id
             
-        except HttpError as e:
-            logger.error(f"❌ [{self.client_id}] Calendar API error: {e}")
-            return None
+        except (HttpError, RefreshError, TransportError, TimeoutError) as e:
+            # T6 (D46): re-raise (was: swallow + return None) so `@retry`
+            # above can actually act, and so the caller
+            # (appointment_service.create_appointment) can mark the row and
+            # notify the owner instead of the failure vanishing into a log
+            # line. Logged on every attempt, including ones `@retry` will
+            # retry — this is what makes retry count/backoff visible in logs.
+            category = categorize_calendar_failure(e)
+            logger.error(f"❌ [{self.client_id}] Calendar event creation failed ({category}, {type(e).__name__}): {e}")
+            raise
         except Exception as e:
-            logger.error(f"❌ [{self.client_id}] Calendar error: {e}")
-            return None
+            logger.error(f"❌ [{self.client_id}] Calendar event creation failed (unexpected {type(e).__name__}): {e}")
+            raise
 
     async def delete_event(self, event_id: str, calendar_id: str = 'primary') -> bool:
         """Delete a Google Calendar event by event ID. Returns True on success."""

@@ -53,6 +53,12 @@ class Appointment(Base):
     
     # Google Calendar integration
     calendar_event_id = Column(String(255), nullable=True)
+    # T6 (D46): set when the calendar write failed after the row was already
+    # committed (revoked/expired token, timeout, generic error, or a token
+    # refresh failure). NULL means either sync succeeded or the client has
+    # no calendar feature enabled — combine with calendar_event_id IS NULL
+    # to find affected rows.
+    calendar_sync_failed_at = Column(DateTime, nullable=True)
     
     # Email tracking
     confirmation_email_sent = Column(DateTime, nullable=True)

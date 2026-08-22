@@ -10,9 +10,15 @@ from sqlalchemy import select, update, delete, and_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception
+from googleapiclient.errors import HttpError
+from google.auth.exceptions import RefreshError, TransportError
+
 from app.models import Appointment, AppointmentStatus, Client
 from app.services.ai_service import _nearest_slot
-from app.services.calendar_service import get_calendar_service, invalidate_slots_cache
+from app.services.calendar_service import (
+    get_calendar_service, invalidate_slots_cache, categorize_calendar_failure, is_retryable_calendar_error,
+)
 from app.services.email_service import get_email_service
 from app.services.usage_service import UsageService
 from app.services.session_service import SessionService
@@ -20,6 +26,30 @@ from app.messages import get_message
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+# T6 (D46): the exception types a calendar call can raise, now that
+# calendar_service.create_event() re-raises instead of swallowing.
+_CALENDAR_EXCEPTIONS = (HttpError, RefreshError, TransportError, TimeoutError)
+
+
+# T6 (D46): retry lives here, at the call site, not decorated onto
+# CalendarService.create_event() itself — CalendarFake replaces the whole
+# calendar_svc object in every harness test (D29), so a decorator on one
+# specific implementation would never run when a test exercises the fake,
+# making retry count unprovable through the only seam this codebase tests
+# calendar behaviour through. 3 attempts, exponential 1-5s backoff — the
+# same numbers the old (dead) decorator declared. Only retries what
+# is_retryable_calendar_error() says is worth retrying; a permanently
+# non-retryable failure (revoked token, HttpError 401/403) is attempted
+# once, not three times.
+@retry(
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=1, max=5),
+    retry=retry_if_exception(is_retryable_calendar_error),
+    reraise=True,
+)
+async def _create_calendar_event_with_retry(calendar_svc, appointment_data: dict) -> Optional[str]:
+    return await calendar_svc.create_event(appointment_data)
 
 
 class AppointmentService:
@@ -81,9 +111,24 @@ class AppointmentService:
 
             if 'calendar' in client.features:
                 calendar_svc = get_calendar_service(client)
-                is_available = await calendar_svc.is_slot_available(
-                    date_str, time_str, service_duration_minutes=duration_minutes
-                )
+                try:
+                    is_available = await calendar_svc.is_slot_available(
+                        date_str, time_str, service_duration_minutes=duration_minutes
+                    )
+                except Exception as e:
+                    # T6 (D46): is_slot_available() itself never raises for a
+                    # calendar failure today (get_busy_slots swallows and
+                    # returns [] internally) — this only fires for a genuinely
+                    # unexpected local bug. Logged with its category anyway,
+                    # then re-raised unchanged into the outer except below,
+                    # which still aborts the booking with no row created and
+                    # the same generic message as before. Behaviour
+                    # unchanged; only the log line is new.
+                    logger.error(
+                        f"❌ [{client_id}] is_slot_available failed "
+                        f"({categorize_calendar_failure(e) if isinstance(e, _CALENDAR_EXCEPTIONS) else type(e).__name__}): {e}"
+                    )
+                    raise
                 if not is_available:
                     invalidate_slots_cache(client_id)
                     return (None, get_message("APPOINTMENT_SLOT_NO_LONGER_AVAILABLE", "en" if _en else "ro"))
@@ -152,17 +197,46 @@ class AppointmentService:
                     logger.warning(f"⚠️ [{client_id}] Could not tag session email: {e}")
 
             if 'calendar' in client.features:
+                # T6 (D46): keep the row, mark it, notify the owner — do not
+                # fail the booking. The customer has already been told it's
+                # confirmed by this point; retracting that is worse than a
+                # row the business can act on. Two ways this branch fails:
+                # create_event() raises (after retries, for a retryable
+                # failure, or immediately for a non-retryable one), or it
+                # returns falsy with no exception at all (no valid token from
+                # the start — Shape A, D46 addition 1 — the more serious of
+                # the two because nothing else in this codebase signals it).
+                failure_category = None
                 try:
                     apt_data_with_duration = {**appointment_data, 'duration_minutes': duration_minutes}
                     calendar_svc = get_calendar_service(client)
-                    event_id = await calendar_svc.create_event(apt_data_with_duration)
+                    event_id = await _create_calendar_event_with_retry(calendar_svc, apt_data_with_duration)
                     if event_id:
                         appointment.calendar_event_id = event_id
                         await self.db.flush()
                     else:
+                        failure_category = "revoked_token"
                         logger.warning(f"⚠️ [{client_id}] Calendar sync skipped — token invalid or expired")
+                except _CALENDAR_EXCEPTIONS as e:
+                    failure_category = categorize_calendar_failure(e)
+                    logger.error(
+                        f"⚠️ [{client_id}] Calendar event failed after retries "
+                        f"({failure_category}, appointment still created): {e}"
+                    )
                 except Exception as e:
-                    logger.error(f"⚠️ [{client_id}] Calendar event failed (appointment still created): {e}")
+                    failure_category = "server_error"
+                    logger.error(
+                        f"⚠️ [{client_id}] Calendar event failed "
+                        f"(unexpected {type(e).__name__}, appointment still created): {e}"
+                    )
+
+                if failure_category:
+                    appointment.calendar_sync_failed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+                    await self.db.flush()
+                    try:
+                        await self._notify_owner_calendar_sync_failed(client, appointment, failure_category)
+                    except Exception as e:
+                        logger.error(f"⚠️ [{client_id}] Owner calendar-sync-failed alert could not be sent: {e}")
 
             if 'email' in client.features and appointment.customer_email:
                 try:
@@ -182,6 +256,44 @@ class AppointmentService:
         except Exception as e:
             logger.error(f"❌ [{client_id}] Error creating appointment: {e}")
             return (None, get_message("APPOINTMENT_CREATION_ERROR_GENERIC", "en" if _en else "ro"))
+
+    async def _notify_owner_calendar_sync_failed(
+        self, client: Client, appointment: Appointment, failure_category: str
+    ) -> None:
+        """T6 (D46): tells the business owner a confirmed booking never
+        reached their Google Calendar. Same seam as D45's quota alerts —
+        EmailService.send_owner_alert() to client.contact['email'] — not a
+        second sending path. The customer's own confirmation is unchanged;
+        this is the only place that knows the sync failed."""
+        owner_email = (client.contact or {}).get("email")
+        if not owner_email:
+            logger.warning(f"⚠️ [{client.client_id}] No owner contact email — cannot send calendar-sync-failed alert")
+            return
+
+        language = (client.widget_config or {}).get("language", "ro")
+        lang = language if language == "en" else "ro"
+        reason_key = {
+            "revoked_token": "CALENDAR_FAILURE_REASON_REVOKED_TOKEN",
+            "timeout": "CALENDAR_FAILURE_REASON_TIMEOUT",
+            "server_error": "CALENDAR_FAILURE_REASON_SERVER_ERROR",
+        }[failure_category]
+        reason = get_message(reason_key, lang)
+
+        body = get_message("OWNER_CALENDAR_SYNC_FAILED", lang).format(
+            customer_name=appointment.customer_name,
+            customer_email=appointment.customer_email or "",
+            service=appointment.service,
+            date=appointment.appointment_date.isoformat(),
+            time=appointment.appointment_time.strftime("%H:%M"),
+            appointment_id=appointment.appointment_id,
+            reason=reason,
+        )
+        subject = get_message("OWNER_CALENDAR_SYNC_FAILED_SUBJECT", lang).format(
+            business_name=client.business_name,
+        )
+
+        email_svc = get_email_service(client)
+        await email_svc.send_owner_alert(owner_email, subject, body)
 
     async def get_appointment(self, appointment_id: str) -> Optional[Appointment]:
         result = await self.db.execute(

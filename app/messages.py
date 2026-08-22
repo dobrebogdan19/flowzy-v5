@@ -170,6 +170,54 @@ MESSAGES: Dict[str, Dict[str, str]] = {
             "SomehowAI"
         ),
     },
+    # T6 (D46): owner alert for a booking whose Google Calendar write did not
+    # succeed. Sent to client.contact['email'] via EmailService.send_owner_alert()
+    # (D45's seam) — the customer's own confirmation is unchanged, this is
+    # operational, business-facing text only. {reason} is one of three
+    # approved phrases, chosen by category at the call site (revoked/expired
+    # token and a token refresh failure share one phrase — both mean "we no
+    # longer have a working connection", and the owner's next step is the
+    # same either way).
+    "OWNER_CALENDAR_SYNC_FAILED_SUBJECT": {
+        "ro": "{business_name} — o programare nu a fost adăugată în Google Calendar",
+        "en": "{business_name} — a booking wasn't added to Google Calendar",
+    },
+    "OWNER_CALENDAR_SYNC_FAILED": {
+        "ro": (
+            "Bună ziua,\n\n"
+            "Programarea lui {customer_name} ({customer_email}) pentru {service} pe "
+            "{date} la {time} a fost confirmată clientului, dar nu a putut fi adăugată "
+            "automat în Google Calendar — {reason}.\n\n"
+            "Programarea există în sistem (ID: {appointment_id}). Vă rugăm să o adăugați "
+            "manual în calendar pentru moment; ne puteți scrie ca să verificăm conexiunea "
+            "cu Google Calendar.\n\n"
+            "SomehowAI"
+        ),
+        "en": (
+            "Hello,\n\n"
+            "{customer_name}'s booking ({customer_email}) for {service} on {date} at "
+            "{time} was confirmed to the customer, but could not be automatically added "
+            "to Google Calendar — {reason}.\n\n"
+            "The booking exists in the system (ID: {appointment_id}). Please add it to "
+            "your calendar manually for now; feel free to message us to check the Google "
+            "Calendar connection.\n\n"
+            "SomehowAI"
+        ),
+    },
+    # The three reason phrases OWNER_CALENDAR_SYNC_FAILED's {reason} is filled
+    # with, keyed by category (see calendar_service.categorize_calendar_failure).
+    "CALENDAR_FAILURE_REASON_REVOKED_TOKEN": {
+        "ro": "conexiunea cu Google Calendar a expirat",
+        "en": "the Google Calendar connection has expired",
+    },
+    "CALENDAR_FAILURE_REASON_TIMEOUT": {
+        "ro": "Google Calendar nu a răspuns la timp",
+        "en": "Google Calendar didn't respond in time",
+    },
+    "CALENDAR_FAILURE_REASON_SERVER_ERROR": {
+        "ro": "o eroare temporară Google Calendar",
+        "en": "a temporary Google Calendar error",
+    },
     "SESSION_ALREADY_DONE": {
         "ro": "Programarea ta a fost înregistrată! Pentru o nouă programare te rog să începi o conversație nouă. 😊",
         "en": "Your appointment has been registered! For a new booking, please start a new conversation. 😊",
