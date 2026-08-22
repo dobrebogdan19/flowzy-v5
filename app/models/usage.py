@@ -3,7 +3,7 @@ FlowzyAI v5.0 - Usage Model
 Database model for tracking client usage (messages, appointments, emails)
 """
 
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Index
+from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Index, Boolean
 from sqlalchemy.orm import relationship
 from datetime import datetime, timezone
 
@@ -31,7 +31,14 @@ class Usage(Base):
     messages_count = Column(Integer, default=0)
     appointments_count = Column(Integer, default=0)
     emails_count = Column(Integer, default=0)
-    
+
+    # T5 (D45): once-per-period owner notification flags. Flipped via a
+    # conditional UPDATE ("... WHERE ... = false") inside the same atomic
+    # increment transaction, not read-then-write, so two concurrent requests
+    # crossing a threshold at once cannot both win the right to send.
+    warned_80_sent = Column(Boolean, default=False, nullable=False)
+    limit_reached_sent = Column(Boolean, default=False, nullable=False)
+
     # Metadata
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), onupdate=lambda: datetime.now(timezone.utc).replace(tzinfo=None))

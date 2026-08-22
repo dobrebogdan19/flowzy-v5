@@ -104,17 +104,37 @@ async def chat(
         if is_spam:
             return ChatResponse(success=False, message=spam_msg, session_id="", bot_name=client.bot_name)
 
+        session_svc = SessionService(db)
+        is_professional = "calendar" in client.features
+
+        # T5 (D45, Dobre's decision 5): a booking already in progress when
+        # the quota runs out completes rather than being cut off — cutting
+        # a customer off mid-flow is worse for the business than a few
+        # messages over the line. "In progress" reads as the state machine
+        # actively collecting fields or picking a slot. A read-only peek
+        # (not get_or_create — that would create a session row for a
+        # brand-new, quota-blocked visitor before we know we need one) at
+        # any existing, non-expired session tells us the phase before the
+        # quota gate decides. A visitor with no session_id yet cannot be
+        # mid-booking by construction.
+        _mid_booking = False
+        if is_professional and request.session_id:
+            _existing_messages = await session_svc.peek_active_session(client_id, request.session_id)
+            if _existing_messages is not None:
+                _mid_booking = get_booking_state(_existing_messages).get("phase") in ("collecting", "scheduling")
+
         allowed, used, limit = await usage_svc.check_message_limit(client_id, client.message_limit)
-        if not allowed:
-            _lang = (client.widget_config or {}).get('language', 'ro')
-            _limit_msg = get_message("MESSAGE_LIMIT_EXCEEDED", _lang if _lang == 'en' else 'ro').format(limit=limit)
+        if not allowed and not _mid_booking:
+            _lang_check = (client.widget_config or {}).get('language', 'ro')
+            _lang = _lang_check if _lang_check == 'en' else 'ro'
+            _phone = (client.contact or {}).get('phone', '')
+            _limit_msg = get_message("MESSAGE_LIMIT_EXCEEDED", _lang).format(phone=_phone)
             return ChatResponse(
                 success=False,
                 message=_limit_msg,
                 session_id="", bot_name=client.bot_name
             )
 
-        session_svc = SessionService(db)
         session_id, history = await session_svc.get_or_create(client_id, request.session_id)
 
         # Extract booking state and clean chat history
@@ -123,7 +143,6 @@ async def chat(
         logger.info(f"[ENTRY] phase={booking_state.get('phase')} | msg={repr(request.message)}")
 
         language = (client.widget_config or {}).get('language', 'ro')
-        is_professional = "calendar" in client.features
 
         # ── Booking State Machine (3 phases: idle → collecting → scheduling → done) ──
         available_days: Optional[list] = None

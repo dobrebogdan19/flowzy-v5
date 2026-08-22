@@ -87,6 +87,21 @@ class SessionService:
         await self.db.flush()
         return new_session.session_id, []
 
+    async def peek_active_session(self, client_id: str, session_id: str) -> Optional[list]:
+        """T5 (D45): read-only lookup of an existing, non-expired session's
+        messages. Unlike get_or_create(), never creates a session row —
+        used where a caller needs to know a session's state (e.g. booking
+        phase) before deciding whether to touch the session at all."""
+        result = await self.db.execute(
+            select(ChatSession).where(
+                ChatSession.session_id == session_id,
+                ChatSession.client_id == client_id,
+                ChatSession.expires_at > datetime.utcnow()
+            )
+        )
+        session = result.scalar_one_or_none()
+        return session.messages if session else None
+
     async def save_messages(self, session_id: str, user_msg: str, ai_msg: str,
                             booking_state: Optional[dict] = None):
         result = await self.db.execute(

@@ -139,6 +139,38 @@ Vă așteptăm!
         
         return success
     
+    async def send_owner_alert(self, to: str, subject: str, body: str) -> bool:
+        """T5 (D45): sends an operational alert (e.g. quota threshold) to
+        the business owner's own contact email — not a customer-facing
+        confirmation. Reuses the same SMTP seam (the client's own
+        credentials if configured, else the system default via `self.
+        enabled`) as send_confirmation(), since D11 already established
+        that as the correct "which mailbox does this come from" answer;
+        this is a different recipient and body, not a different transport.
+        No retry decorator: an owner alert that fails to send once is not
+        worth the same retry budget as a customer-facing booking
+        confirmation, and D45's once-per-period flag is already flipped by
+        the time this is called — a failed send here is a lost
+        notification, not a duplicate risk."""
+        if not is_valid_email(to):
+            logger.warning(f"[{self.client_id}] Invalid owner contact email: {to}")
+            return False
+
+        if not self.enabled:
+            logger.info(f"📧 [{self.client_id}] [MOCK] Owner alert to {to}: {subject}")
+            return True
+
+        loop = asyncio.get_running_loop()
+        success = await loop.run_in_executor(
+            executor,
+            lambda: self._send_email_sync(to, subject, body)
+        )
+
+        if success:
+            logger.info(f"✅ [{self.client_id}] Owner alert sent to {to}")
+
+        return success
+
     async def send_reminder(self, appointment: Appointment) -> bool:
         if not appointment.customer_email:
             return False

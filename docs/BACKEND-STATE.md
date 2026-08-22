@@ -9,7 +9,34 @@ Append. Do not rewrite history. Do not delete entries.
 
 ## Current position
 
-**Active task:** none — **T4.5 (close the three T4 route-inventory gaps)
+**Active task:** none — **T5 (message quota) is done, Session 41-42.**
+Dobre's five decisions all implemented: the boundary message is now the
+approved "call us at {phone}" wording (not the old "contact the
+administrator" text); a booking already `collecting`/`scheduling` when the
+quota runs out completes normally, via a new read-only session peek that
+runs before the gate decides; the calendar-month period was already
+correct (confirmed, not changed); owner-alert emails at 80%/100% send
+exactly once per period (a conditional-UPDATE flag on `Usage`, migration
+`010`). The **atomicity fix** replaces the old read-modify-write
+`increment_messages()` with a single `INSERT ... ON CONFLICT DO UPDATE ...
+RETURNING`, committed immediately on the caller's own session — Session
+37's Finding was worse than first described (full end-to-end request
+serialization, not a narrow race), proven fixed on real Postgres with two
+dedicated tests, one for correctness and one for non-serialization against
+a slow concurrent neighbor. `app/config.py`'s `PLAN_*_MESSAGES` settings
+found unused (a second, dead source of truth for the same numbers
+`Client.message_limit` already derives from `plan`) — flagged, not
+removed. `cleanup_usage.py` confirmed not wired into `Procfile`/
+`railway.json` — does not run in production today, T7's question to
+close. **Owner-alert copy approved by Dobre, Session 42** — the RO text
+supplied directly, EN mirrored per the module's existing convention;
+`{reset_date}` (not computed anywhere before this) added as a small pure
+function derived from the already-known period string, formatted
+day-month(-year) in both languages to match the app's existing EN date
+convention. Byte-for-byte pinned in `tests/test_messages.py`. See D45
+and Session 41/42's log entries.
+
+**Previously: T4.5 (close the three T4 route-inventory gaps)
 is done, Session 40.** `POST /api/appointments/{id}/cancel` and
 `.../complete` now require `verify_client_key` (D1's dependency, same
 global-admin-key override), closing the one gap that mattered — no
@@ -1106,7 +1133,7 @@ verification repeated there before this is truly done end-to-end.
 | T3 | **done** | Session 38 (T3f closed the last scenario) | approval gate on the full 27-scenario table; T3a (Grupa 2, S5-S10), T3b (Grupa 3, S11-S15), T3c (Grupa 4, S16-S19), T3d (Grupa 5, S20-S21/S23-S24), T3e (Grupa 6, S25-S27), T3f (S22) all done — **27 of 27 scenarios green** |
 | T4 | done | Session 39 (added + done) | Isolation proven over HTTP: 7 new test files in `tests/harness/` (`test_t4_1`..`test_t4_7`, 95 tests), all against real `clients/` folder configs (`two_tenant_clients` + `demo_professional_en_client`). Route inventory (below) found no cross-tenant leak; two Findings filed (cancel/complete's pre-existing no-auth, `GET /demo/{client_id}` undocumented-public) and one Postgres-only input-validation Finding (NUL-byte `client_id`). All three closed by T4.5. See D43 and Session 39's log entry |
 | T4.5 | done | Session 40 (added + done) | Closed all three T4 Findings: `verify_client_key` added to cancel/complete (Gap 1, D44), `validate_client_id_shape()` (`app/auth.py`) added to every route taking a `client_id` — 404 instead of 500 on a malformed value, on both backends (Gap 3), `GET /demo/{client_id}` added to the deliberately-public list with a one-line reason (Gap 2). No browser caller of cancel/complete exists (`static/widget.js` grepped directly) — safe to add auth, no STOP triggered. 23 new tests (`test_t45_1_cancel_complete_auth.py`, `test_t45_2_client_id_shape_validation.py`) plus 2 net new in `test_t4_5_...py` (NUL byte folded back into its normal sweep); `test_t4_4_cross_tenant_every_route.py::TestCrossTenantCancelComplete` updated to send a real key, per the regression rule — it was encoding the now-closed gap. See D44 and Session 40's log entry |
-| T5 | not started | — | approval gate on quota boundary behaviour |
+| T5 | done | Session 41 (added + done), Session 42 (owner-alert copy approved) | Message-quota boundary implemented per Dobre's 5 decisions: `MESSAGE_LIMIT_EXCEEDED` replaced with the approved phone-number wording; owner alert emails (80%/100%, once per period via a conditional-UPDATE flag on `Usage`, migration `010`) wired end to end with Dobre-approved copy (Session 42), including a new `{reset_date}` computation; calendar-month reset confirmed (pre-existing, tested with a frozen clock); mid-booking (`phase in ("collecting","scheduling")`) completes past the boundary via a new read-only `SessionService.peek_active_session()`; `UsageService.increment_messages()` rewritten as a single atomic `INSERT...ON CONFLICT DO UPDATE...RETURNING`, committed immediately — fixes both the lost-update race and the Session-37-found full-request serialization. 15 new tests across 7 files in `tests/harness/` (`test_t5_1` through `test_t5_7`, 2 of them `postgres_only` and proven for real) plus 4 new pinned wording tests in `tests/test_messages.py` (19 total). See D45 and Session 41/42's log entries |
 | T6 | not started | — | approval gate on failure surfacing mechanism |
 | T7 | not started | — | approval gate on retention periods; produces the legal numbers. Scope expanded per D13: must implement/enforce 30-day `ChatSession` retention, not just propose it |
 | T7.5 | not started | — | approval gate on scheduling mechanism; strictly after Postgres migration — see D14 |
@@ -7254,3 +7281,187 @@ appointment" flow (through the chat widget itself) is ever wanted — would
 need its own, differently-scoped credential design, not an extension of
 `X-Client-Key`. Whether `/demo/{client_id}`'s real traffic (no data
 available to this session) ever justifies revisiting removal.
+
+### Session 41 — 2026-08-22 — T5 (message quota)
+
+Did: Read before implementing, per the task's own instruction.
+`check_message_limit`/`increment_messages` (`usage_service.py`) traced by
+hand: the counter lives on `Usage.messages_count`, one row per
+`(client_id, period)` where `period = Usage.current_period()` already
+returns `"%Y-%m"` (calendar month, matching decision 3 with no code
+change needed); the limit comes from `Client.message_limit`, a property
+already keyed off `plan` (`{"starter": 2000, "professional": 5000,
+"business": 10000}`) — matches the pricing page for the two named plans.
+Found a second, unused source of truth for the same numbers:
+`app/config.py`'s `PLAN_STARTER_MESSAGES`/`PLAN_PROFESSIONAL_MESSAGES`/
+`PLAN_BUSINESS_MESSAGES` are defined but never read anywhere (grepped
+directly) — flagged, not touched, out of this task's scope to delete.
+`cleanup_usage.py` confirmed absent from `Procfile` and `railway.json` —
+does not run in production.
+
+**The non-atomicity — worse than documented, confirmed directly.**
+`increment_messages()`'s old shape (`get_or_create_usage()` → `usage.
+messages_count += count` → `flush()`) has two separate bugs: a lost-update
+race (a Python `+=` from a possibly-stale read, written back with a bare
+assignment), and — because the resulting row lock lived as long as the
+caller's entire request transaction (`chat.py`'s `get_db()` commits once,
+at the very end) — full end-to-end serialization of concurrent requests
+for the same client, not a narrow race. Reproduced directly before
+building the fix: two concurrent `/chat` turns for one client, old code,
+ran one fully after the other.
+
+**The fix.** A single `INSERT ... ON CONFLICT DO UPDATE SET messages_count
+= messages_count + :count ... RETURNING`, committed immediately
+(`self.db.commit()`) on the SAME session the caller already has — not a
+separate connection. A separate connection (`get_db_session()`) was tried
+first and rejected: confirmed directly that SQLite (the default
+local/test backend, and the only backend several existing unit tests use
+— `UsageService(db_session)` called directly, nothing committed until
+test teardown) blocks a second connection's write against any uncommitted
+write on the first, which would have deadlocked those tests. `.returning
+(Usage)` on the upsert itself, not a separate `SELECT` afterward, turned
+out to matter for more than tidiness — an early version with one extra
+round trip before commit was enough to make a genuinely-concurrent timing
+test look serialized again; confirmed directly, then fixed by collapsing
+to one round trip and moving the (rare) owner-notification check to its
+own transaction strictly after commit. `populate_existing=True` was
+separately required on `get_or_create_usage()`'s own re-`SELECT` — a raw
+Core DML statement doesn't sync an already-loaded ORM object in the
+session's identity map, so a caller that had already loaded the row (true
+of every call site, since `check_message_limit()` runs first) got a stale
+object back; found by the first version of this fix failing a pre-existing
+unit test, not by inspection.
+
+**Boundary/notification/mid-booking, per Dobre's decisions.**
+`MESSAGE_LIMIT_EXCEEDED` replaced outright with the approved
+phone-number wording (D22-style: a supplied-copy replacement, not a
+stale-test argument — the one pinned test updated in place).
+Owner-alert emails (80%/100%, `EmailService.send_owner_alert()`, four new
+`app/messages.py` keys) are wired end to end but the COPY is a DRAFT,
+flagged in both the message table and the service's own docstrings,
+per the task's own instruction not to write final wording. Two new
+`Usage` columns (`warned_80_sent`/`limit_reached_sent`, migration
+`010_add_usage_notification_flags`) track the once-per-period state,
+flipped via a conditional UPDATE (not read-then-write) so concurrent
+requests crossing a threshold can't both send. Mid-booking completion
+(`phase in ("collecting", "scheduling")`) implemented via a new read-only
+`SessionService.peek_active_session()`, called before the quota gate
+decides — deliberately not by moving the existing `get_or_create()` call
+itself, which would have created an orphaned session row for every
+blocked new visitor (caught before shipping, not after).
+
+Did not: restructure `chat.py` beyond the quota gate's own reordering
+(peek-before-decide) and the `{limit}`→`{phone}` format-string change.
+Did not touch `appointment_service.py`, `.with_for_update()`, or S27's own
+test file (its `increment_messages`/`check_rate_limit` monkeypatch bypass
+is now provably unnecessary — confirmed by running the full harness suite
+with S27 unmodified, still passing for real on Postgres — but removing
+that bypass is D41's own named "Revisit if," not named in this task's
+scope, so left alone). Did not edit any client config folder — the plan
+limits already lived in `Client.message_limit`, nothing to move there.
+
+Verified: `TestD5ZeroGptCallsPreserved` re-run directly, passes; traced by
+hand — the quota gate and the notification check both sit strictly before
+any GPT call site, and `test_t5_6_quota_mid_booking_completes.py` asserts
+`openai_fake.call_count == 0` directly on a booking that crosses the
+quota boundary mid-flow. `pytest -q` → `2 failed, 724 passed, 6 skipped,
+0 xfailed`. Arithmetic: 711 (T4.5 baseline) + 13 new SQLite-runnable
+tests (`test_t5_1_quota_boundary.py` ×3, `test_t5_2_quota_no_count_on_
+error.py` ×3, `test_t5_3_quota_period_reset.py` ×2, `test_t5_4_quota_per_
+tenant_isolation.py` ×2, `test_t5_5_quota_owner_notifications.py` ×2,
+`test_t5_6_quota_mid_booking_completes.py` ×1) = 724. Skipped: 4 (T4.5
+baseline) + 2 (`test_t5_7_quota_concurrent_atomic_increment.py`'s two
+`postgres_only` tests, collected and correctly skipped on SQLite) = 6.
+Both known-red failures diffed line-for-line against Session 40's —
+unchanged. `FLOWZY_TEST_DB_BACKEND=postgres pytest tests/harness -q`
+(container `flowzy-pg`) → `206 passed`, including S27 running for real
+(not skipped, unmodified) and both `test_t5_7` concurrency tests. Also
+verified migration `010` applies cleanly with real Alembic (not just
+`Base.metadata.create_all()`, what the test fixtures use): against a
+fresh Postgres 16 database (`008`→`009`→`010`, reaches head) and against
+a scratch copy of the real local dev SQLite database (`data/flowzy.db`,
+never touched directly — copied first).
+
+Updated `docs/BACKEND-STATE.md` (this entry; Current position; Task
+status — T5 added, done) and `docs/BACKEND-DECISIONS.md` (D45: the
+boundary wording, the once-per-period notification mechanism and its
+DRAFT-copy status, the calendar-month confirmation, what counts, the
+mid-booking completion rule and why it isn't a `get_or_create()` reorder,
+the atomicity fix in full including the two rejected approaches, the
+pricing-page/config.py discrepancy, and a "Revisit if" line for a future
+Business tier).
+
+Open questions: Dobre's approval on the owner-email RO/EN copy (both
+thresholds, both languages) — mechanism is done, wording is not. Whether
+S27's now-unnecessary `increment_messages`/`check_rate_limit` monkeypatch
+bypass should be removed in a future session, per D41's own "Revisit if"
+(not done here — out of this task's named scope). Whether
+`app/config.py`'s dead `PLAN_*_MESSAGES` settings should be deleted now
+that they're confirmed unused, or left for whichever task next touches
+plan configuration.
+
+### Session 42 — 2026-08-22 — T5 addendum (owner-alert copy approved)
+
+Did: Replaced Session 41's DRAFT owner-alert copy with Dobre's approved
+RO text, supplied directly; mirrored to EN per `app/messages.py`'s own
+established convention (natural phrasing conveying the same content in
+each language, not a literal word-for-word translation — matches how
+every other bilingual key in the module is written, e.g. `AFTER_BOOKING_
+DEFAULT`'s RO/EN pair say the same thing in each language's own natural
+order, not a transliteration of each other). Placeholder set changed
+from the draft's `{current}`/`{period}`/`{plan}` to the approved copy's
+`{used}`/`{limit}`/`{reset_date}` — `usage_service.py`'s `_notify_owner()`
+updated to match; `{plan}` dropped entirely (the approved copy never
+names the plan).
+
+**`{reset_date}` did not exist before this session** — confirmed by
+reading `_notify_owner()` and `Usage` directly before writing anything,
+per the task's own instruction not to assume. Added as two small pure
+functions in `usage_service.py`: `_reset_date_for_period()` (first day of
+the calendar month after the given `"YYYY-MM"` period — a pure function
+of that string, not the real clock, so no test-clock freezing needed for
+it specifically) and `_format_reset_date()` (renders it "1 septembrie
+2026" / "1 September 2026"). Format chosen after checking how the app
+already renders dates in English: `ai_service._day_phrase_from_entry()`
+produces "Monday 30 March" — day-month order, no comma — for its one
+EN-configured client (`demo_professional_en`, UK contact number). Using
+US "September 1, 2026" order here would have introduced a second,
+inconsistent EN date convention in the same product; day-month(-year) was
+used for both languages instead, reusing `ai_service._RO_MONTH_NAMES`/
+`_RO_TO_EN_MONTH` rather than a third month-name table.
+
+**The 100% email's "bookings already in progress can still finish" claim
+was verified against the actual code, not assumed from the copy.**
+Re-read `app/routers/chat.py`'s quota gate (Session 41's own mid-booking
+peek) and re-ran `test_t5_6_quota_mid_booking_completes.py` directly
+before wiring the sentence that promises this — true today, exactly
+because of Session 41's decision 5/6 implementation.
+
+Did not: change the notification mechanism, thresholds, or dedup logic —
+this session only replaced copy and added the one missing placeholder's
+value. Did not touch `chat.py`, `appointment_service.py`, or any migration.
+
+Verified: `tests/test_messages.py::TestT5OwnerQuotaAlertsApprovedWording`
+(new, 2 tests, byte-for-byte RO/EN pin for both subjects and both
+bodies) and `TestT5ResetDateFormatting` (new, 2 tests, the date-math and
+the formatting function independently) — both pass. `tests/harness/
+test_t5_5_quota_owner_notifications.py` and `test_t5_6_quota_mid_booking_
+completes.py` re-run directly against the new copy — pass unchanged
+(they assert the mechanism, not the exact wording, per Session 41's own
+design). `pytest -q` → `2 failed, 728 passed, 6 skipped, 0 xfailed`.
+Arithmetic: 724 (Session 41 baseline) + 4 new (`TestT5OwnerQuotaAlerts
+ApprovedWording` ×2, `TestT5ResetDateFormatting` ×2) = 728. Both known-red
+failures unchanged. `FLOWZY_TEST_DB_BACKEND=postgres pytest tests/harness
+-q` (container `flowzy-pg`) → `206 passed`, unchanged from Session 41 —
+this addendum touched no code path the harness suite's Postgres-specific
+tests exercise differently.
+
+Updated `docs/BACKEND-STATE.md` (this entry; Current position) and
+`docs/BACKEND-DECISIONS.md` (D45, point 2 rewritten from "DRAFT" to
+approved, plus an appended "Update" paragraph per this file's own
+append-only convention for a decision resolved in a later session — the
+original DRAFT framing is superseded, not silently deleted).
+
+Open questions: none new. Session 41's remaining open items (S27's now-
+unnecessary monkeypatch bypass, `app/config.py`'s dead settings) are
+unchanged by this addendum.

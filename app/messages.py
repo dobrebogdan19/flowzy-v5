@@ -102,9 +102,73 @@ MESSAGES: Dict[str, Dict[str, str]] = {
 
     # ── Booking flow: session/limit/error messages. ──
 
+    # T5 (D45, Dobre's decision 1): at the limit, the visitor sees this —
+    # a polite unavailability message with the business phone number, not
+    # an error and not a normal-looking reply that hides the problem. A
+    # booking already in progress (phase in "collecting"/"scheduling")
+    # never reaches this — see D45's mid-booking completion rule.
     "MESSAGE_LIMIT_EXCEEDED": {
-        "ro": "Limita de {limit} mesaje pe lună a fost atinsă. Contactați administratorul pentru upgrade.",
-        "en": "Your monthly limit of {limit} messages has been reached. Please contact the administrator for an upgrade.",
+        "ro": "Momentan nu vă pot răspunde. Vă rugăm să sunați la {phone}.",
+        "en": "I can't respond right now. Please call us at {phone}.",
+    },
+
+    # T5 (D45) — approved by Dobre. Sent to the business owner's own
+    # contact email, not the visitor. {reset_date} is the first day of the
+    # calendar month after the period this alert is for (see D45 for why
+    # this format/order, not "dd.mm.yyyy" or the US month-day order).
+    "OWNER_QUOTA_WARNING_80_SUBJECT": {
+        "ro": "{business_name} — ați folosit 80% din mesajele lunii",
+        "en": "{business_name} — you've used 80% of this month's messages",
+    },
+    "OWNER_QUOTA_WARNING_80": {
+        "ro": (
+            "Bună ziua,\n\n"
+            "Chatbotul {business_name} a folosit {used} din {limit} mesaje disponibile "
+            "luna aceasta.\n\n"
+            "Când se atinge limita, chatbotul nu mai răspunde vizitatorilor până la "
+            "începutul lunii următoare. Dacă vă așteptați la mai mult trafic, ne puteți "
+            "scrie ca să trecem pe un plan mai mare.\n\n"
+            "Contorul se resetează pe {reset_date}.\n\n"
+            "SomehowAI"
+        ),
+        "en": (
+            "Hello,\n\n"
+            "The {business_name} chatbot has used {used} of {limit} messages available "
+            "this month.\n\n"
+            "Once the limit is reached, the chatbot stops responding to visitors until "
+            "the start of next month. If you're expecting more traffic, feel free to "
+            "message us about moving to a larger plan.\n\n"
+            "The counter resets on {reset_date}.\n\n"
+            "SomehowAI"
+        ),
+    },
+    "OWNER_QUOTA_LIMIT_REACHED_SUBJECT": {
+        "ro": "{business_name} — limita de mesaje a fost atinsă",
+        "en": "{business_name} — message limit reached",
+    },
+    "OWNER_QUOTA_LIMIT_REACHED": {
+        "ro": (
+            "Bună ziua,\n\n"
+            "Chatbotul {business_name} a atins limita de {limit} mesaje pentru luna "
+            "aceasta.\n\n"
+            "Vizitatorii care scriu acum primesc un mesaj că nu li se poate răspunde, "
+            "împreună cu numărul dumneavoastră de telefon. Programările începute "
+            "înainte de limită se pot finaliza.\n\n"
+            "Contorul se resetează pe {reset_date}. Dacă doriți un plan mai mare, ne "
+            "puteți scrie oricând.\n\n"
+            "SomehowAI"
+        ),
+        "en": (
+            "Hello,\n\n"
+            "The {business_name} chatbot has reached its limit of {limit} messages for "
+            "this month.\n\n"
+            "Visitors writing in now receive a message saying they can't be helped "
+            "right now, along with your phone number. Bookings already in progress "
+            "before the limit can still finish.\n\n"
+            "The counter resets on {reset_date}. If you'd like a larger plan, feel free "
+            "to message us anytime.\n\n"
+            "SomehowAI"
+        ),
     },
     "SESSION_ALREADY_DONE": {
         "ro": "Programarea ta a fost înregistrată! Pentru o nouă programare te rog să începi o conversație nouă. 😊",

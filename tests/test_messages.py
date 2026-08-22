@@ -43,14 +43,16 @@ class TestT06cByteIdenticalRewire:
 
     @pytest.mark.unit
     def test_message_limit_exceeded(self):
-        limit = 2000
-        assert get_message("MESSAGE_LIMIT_EXCEEDED", "ro").format(limit=limit) == (
-            "Limita de 2000 mesaje pe lună a fost atinsă. "
-            "Contactați administratorul pentru upgrade."
+        # T5 (D45): replaced outright with Dobre's approved boundary
+        # wording — a polite unavailability message with the business
+        # phone number, not the old "contact the administrator" text. See
+        # D45 for why {phone}, not {limit}.
+        phone = "0700000000"
+        assert get_message("MESSAGE_LIMIT_EXCEEDED", "ro").format(phone=phone) == (
+            "Momentan nu vă pot răspunde. Vă rugăm să sunați la 0700000000."
         )
-        assert get_message("MESSAGE_LIMIT_EXCEEDED", "en").format(limit=limit) == (
-            "Your monthly limit of 2000 messages has been reached. "
-            "Please contact the administrator for an upgrade."
+        assert get_message("MESSAGE_LIMIT_EXCEEDED", "en").format(phone=phone) == (
+            "I can't respond right now. Please call us at 0700000000."
         )
 
     @pytest.mark.unit
@@ -234,3 +236,122 @@ class TestT06cByteIdenticalRewire:
         src = inspect.getsource(ai_mod.generate_booking_message)
         assert "get_message(" in src
         assert "Cum te cheamă" not in src  # not reintroduced as a re-inlined literal
+
+
+class TestT5OwnerQuotaAlertsApprovedWording:
+    """
+    D45: Dobre's approved copy for the 80%/100% owner-alert emails,
+    supplied directly (not derived from a stale pre-existing test) —
+    same D22-style "supplied copy replaces a placeholder" situation, not
+    a defect argument. The original DRAFT text these keys shipped with
+    (this same task) is fully replaced; pin the approved text byte for
+    byte so a future edit to this copy is a deliberate, visible change,
+    not a silent regression.
+    """
+
+    @pytest.mark.unit
+    def test_owner_quota_warning_80(self):
+        rendered_ro = get_message("OWNER_QUOTA_WARNING_80_SUBJECT", "ro").format(
+            business_name="DentPlus Clinic"
+        )
+        assert rendered_ro == "DentPlus Clinic — ați folosit 80% din mesajele lunii"
+
+        rendered_en = get_message("OWNER_QUOTA_WARNING_80_SUBJECT", "en").format(
+            business_name="DentPlus Clinic"
+        )
+        assert rendered_en == "DentPlus Clinic — you've used 80% of this month's messages"
+
+        body_ro = get_message("OWNER_QUOTA_WARNING_80", "ro").format(
+            business_name="DentPlus Clinic", used=1600, limit=2000, reset_date="1 septembrie 2026",
+        )
+        assert body_ro == (
+            "Bună ziua,\n\n"
+            "Chatbotul DentPlus Clinic a folosit 1600 din 2000 mesaje disponibile "
+            "luna aceasta.\n\n"
+            "Când se atinge limita, chatbotul nu mai răspunde vizitatorilor până la "
+            "începutul lunii următoare. Dacă vă așteptați la mai mult trafic, ne puteți "
+            "scrie ca să trecem pe un plan mai mare.\n\n"
+            "Contorul se resetează pe 1 septembrie 2026.\n\n"
+            "SomehowAI"
+        )
+
+        body_en = get_message("OWNER_QUOTA_WARNING_80", "en").format(
+            business_name="DentPlus Clinic", used=1600, limit=2000, reset_date="1 September 2026",
+        )
+        assert body_en == (
+            "Hello,\n\n"
+            "The DentPlus Clinic chatbot has used 1600 of 2000 messages available "
+            "this month.\n\n"
+            "Once the limit is reached, the chatbot stops responding to visitors until "
+            "the start of next month. If you're expecting more traffic, feel free to "
+            "message us about moving to a larger plan.\n\n"
+            "The counter resets on 1 September 2026.\n\n"
+            "SomehowAI"
+        )
+
+    @pytest.mark.unit
+    def test_owner_quota_limit_reached(self):
+        rendered_ro = get_message("OWNER_QUOTA_LIMIT_REACHED_SUBJECT", "ro").format(
+            business_name="DentPlus Clinic"
+        )
+        assert rendered_ro == "DentPlus Clinic — limita de mesaje a fost atinsă"
+
+        rendered_en = get_message("OWNER_QUOTA_LIMIT_REACHED_SUBJECT", "en").format(
+            business_name="DentPlus Clinic"
+        )
+        assert rendered_en == "DentPlus Clinic — message limit reached"
+
+        body_ro = get_message("OWNER_QUOTA_LIMIT_REACHED", "ro").format(
+            business_name="DentPlus Clinic", limit=2000, reset_date="1 septembrie 2026",
+        )
+        assert body_ro == (
+            "Bună ziua,\n\n"
+            "Chatbotul DentPlus Clinic a atins limita de 2000 mesaje pentru luna "
+            "aceasta.\n\n"
+            "Vizitatorii care scriu acum primesc un mesaj că nu li se poate răspunde, "
+            "împreună cu numărul dumneavoastră de telefon. Programările începute "
+            "înainte de limită se pot finaliza.\n\n"
+            "Contorul se resetează pe 1 septembrie 2026. Dacă doriți un plan mai mare, ne "
+            "puteți scrie oricând.\n\n"
+            "SomehowAI"
+        )
+
+        body_en = get_message("OWNER_QUOTA_LIMIT_REACHED", "en").format(
+            business_name="DentPlus Clinic", limit=2000, reset_date="1 September 2026",
+        )
+        assert body_en == (
+            "Hello,\n\n"
+            "The DentPlus Clinic chatbot has reached its limit of 2000 messages for "
+            "this month.\n\n"
+            "Visitors writing in now receive a message saying they can't be helped "
+            "right now, along with your phone number. Bookings already in progress "
+            "before the limit can still finish.\n\n"
+            "The counter resets on 1 September 2026. If you'd like a larger plan, feel free "
+            "to message us anytime.\n\n"
+            "SomehowAI"
+        )
+
+
+class TestT5ResetDateFormatting:
+    """D45: {reset_date} is computed by usage_service.py, not app/messages.py
+    itself — pinned here since it's the value that actually lands in the
+    approved copy above."""
+
+    @pytest.mark.unit
+    def test_reset_date_is_first_of_next_month(self):
+        from app.services.usage_service import _reset_date_for_period, _format_reset_date
+        from datetime import date
+
+        assert _reset_date_for_period("2026-08") == date(2026, 9, 1)
+        assert _reset_date_for_period("2026-12") == date(2027, 1, 1)
+
+    @pytest.mark.unit
+    def test_reset_date_formatting_ro_and_en(self):
+        from app.services.usage_service import _format_reset_date
+        from datetime import date
+
+        assert _format_reset_date(date(2026, 9, 1), "ro") == "1 septembrie 2026"
+        # Day-month(-year) order, matching the app's existing EN date
+        # rendering (_day_phrase_from_entry's "Monday 30 March"), not the
+        # US "September 1, 2026" order.
+        assert _format_reset_date(date(2026, 9, 1), "en") == "1 September 2026"

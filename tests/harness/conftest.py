@@ -15,7 +15,7 @@ port 5433). See BACKEND-STATE.md's Current position for the one-paragraph
 summary and D29 for why SQLite is the default.
 """
 import os
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 import pytest_asyncio
@@ -201,8 +201,20 @@ def freeze_today(monkeypatch):
             @classmethod
             def today(cls):
                 return frozen
+
+        class _FixedDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(frozen.year, frozen.month, frozen.day, tzinfo=tz)
+
         monkeypatch.setattr("app.services.ai_service.date", _FixedDate)
         monkeypatch.setattr("app.services.appointment_service.date", _FixedDate)
+        # T5 (D45): also freezes Usage.current_period()'s clock
+        # (app.models.usage imports datetime independently, same shape as
+        # the two `date` imports above) - needed to test calendar-month
+        # period rollover with a clock the test controls, not the real
+        # date.
+        monkeypatch.setattr("app.models.usage.datetime", _FixedDateTime)
     return _freeze
 
 
