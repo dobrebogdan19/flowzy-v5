@@ -42,7 +42,8 @@ from app.services.ai_service import (
     _has_date_signal, resolve_day_outcome, build_day_outcome_message,
     build_final_confirmation_message, _parse_hhmm, is_medical_advice_request,
     match_disambiguation_reply, is_structurally_invalid_name, is_greeting_message,
-    is_health_vertical, is_professional_advice_request,
+    is_health_vertical, is_professional_advice_request, _is_email_change_intent,
+    gpt_reply_already_asks_field,
 )
 from app.messages import get_message
 from app.auth import validate_client_id_shape
@@ -872,12 +873,17 @@ async def chat(
             # wording (day-phrase rendered, slots through _format_times()).
             _dc_is_en = language == "en"
             _dc_lang = "en" if _dc_is_en else "ro"
-            _dc_day_phrase = _day_phrase_from_state(booking_state, available_days, _dc_is_en, capitalize=False)
             _dc_slots = booking_state.get("day_slots", [])
             _dc_times_str = _format_times(_dc_slots, _dc_is_en)
             if _dc_times_str:
+                # ASK_TIME_WITH_SLOTS opens with "{day}" — a new sentence
+                # after DAY_CHANGED_ACK's own period, so it's capitalized
+                # (D-Manual-1 #6), unlike ASK_TIME_NO_SLOTS below where
+                # "{day}" sits mid-sentence.
+                _dc_day_phrase = _day_phrase_from_state(booking_state, available_days, _dc_is_en, capitalize=True)
                 _dc_ask = get_message("ASK_TIME_WITH_SLOTS", _dc_lang).format(day=_dc_day_phrase, times=_dc_times_str)
             else:
+                _dc_day_phrase = _day_phrase_from_state(booking_state, available_days, _dc_is_en, capitalize=False)
                 _dc_ask = get_message("ASK_TIME_NO_SLOTS", _dc_lang).format(day=_dc_day_phrase)
             _dc_msg = get_message("DAY_CHANGED_ACK", _dc_lang) + " " + _dc_ask
             _dc_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
@@ -927,7 +933,6 @@ async def chat(
             _rt = booking_state["_rejected_time"]
             _rt_is_en = language == "en"
             _rt_lang = "en" if _rt_is_en else "ro"
-            _day_phrase_rt = _day_phrase_from_state(booking_state, available_days, _rt_is_en, capitalize=False)
             _slots: list = []
             if available_days and booking_state.get("day"):
                 _day_entry = next((d for d in available_days if d["date"] == booking_state["day"]), None)
@@ -937,10 +942,16 @@ async def chat(
                 _rt_nearest = min(_slots, key=lambda s: abs(_parse_hhmm(s) - _parse_hhmm(_rt)))
                 _rejection_msg = get_message("TIME_REQUESTED_TAKEN", _rt_lang).format(time=_rt, nearest=_rt_nearest)
                 _times_str = _format_times(_slots, _rt_is_en)
+                # ASK_TIME_WITH_SLOTS opens a new sentence after
+                # TIME_REQUESTED_TAKEN's own question mark — capitalized
+                # (D-Manual-1 #6), unlike the no-slots branch below where
+                # "{day}" sits mid-sentence.
+                _day_phrase_rt = _day_phrase_from_state(booking_state, available_days, _rt_is_en, capitalize=True)
                 _rejection_msg += " " + get_message("ASK_TIME_WITH_SLOTS", _rt_lang).format(
                     day=_day_phrase_rt, times=_times_str
                 )
             else:
+                _day_phrase_rt = _day_phrase_from_state(booking_state, available_days, _rt_is_en, capitalize=False)
                 _rejection_msg = get_message("ASK_TIME_NO_SLOTS", _rt_lang).format(day=_day_phrase_rt)
             # Strip _rejected_time before saving (it's transient)
             _clean_state = {k: v for k, v in booking_state.items() if not k.startswith("_")}
@@ -1138,6 +1149,49 @@ async def chat(
                 _sc2_email_ack = get_message(
                     "EMAIL_CHANGED_MID_FLOW", language if language == "en" else "ro"
                 ).format(email=booking_state["email"]) + " "
+
+            # D-Manual-1 #8: two-message email correction. A human announces
+            # first ("am alt email"), then sends only the address next turn —
+            # the one-message case just above (address given right away)
+            # already works. Checked before negation/day/time below so the
+            # follow-up address isn't mis-parsed as one of those (a syntactically
+            # invalid address like "dobrebogdan696@" contains digits that would
+            # otherwise look like a day-of-month to the checks further down).
+            _sc2_lang = "en" if language == "en" else "ro"
+            if booking_state.get("_awaiting_email_correction"):
+                if _sc2_email_match:
+                    booking_state.pop("_awaiting_email_correction", None)
+                    _sc2_ec_reconfirm = build_final_confirmation_message(
+                        booking_state, available_days, _sc2_lang, prefix=_sc2_email_ack
+                    )
+                    _sc2_ec_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+                    await session_svc.save_messages(session_id, request.message, _sc2_ec_reconfirm, booking_state=_sc2_ec_clean)
+                    await usage_svc.increment_messages(client_id)
+                    await client_svc.update_last_activity(client_id)
+                    _diag(f"[SC2-EMAIL-CORRECTION] new address captured after announcement → re-showing confirmation")
+                    return ChatResponse(success=True, message=_sc2_ec_reconfirm, session_id=session_id, bot_name=client.bot_name)
+                else:
+                    # Doesn't look like an address — keep the flag so the NEXT
+                    # message is still read as an email attempt, not a fresh
+                    # day/time/other classification.
+                    _sc2_ec_inv_msg = get_message("INVALID_EMAIL", _sc2_lang)
+                    _sc2_ec_inv_state = dict(booking_state)
+                    await session_svc.save_messages(session_id, request.message, _sc2_ec_inv_msg, booking_state=_sc2_ec_inv_state)
+                    await usage_svc.increment_messages(client_id)
+                    await client_svc.update_last_activity(client_id)
+                    _diag(f"[SC2-EMAIL-CORRECTION] awaiting new address, message doesn't look like one → INVALID_EMAIL")
+                    return ChatResponse(success=True, message=_sc2_ec_inv_msg, session_id=session_id, bot_name=client.bot_name)
+
+            if not _sc2_email_match and _is_email_change_intent(request.message):
+                booking_state["_awaiting_email_correction"] = True
+                _sc2_ei_msg = get_message("ASK_EMAIL", _sc2_lang)
+                _sc2_ei_state = dict(booking_state)
+                await session_svc.save_messages(session_id, request.message, _sc2_ei_msg, booking_state=_sc2_ei_state)
+                await usage_svc.increment_messages(client_id)
+                await client_svc.update_last_activity(client_id)
+                _diag(f"[SC2-EMAIL-CORRECTION] intent announced, no address yet → asking for it")
+                return ChatResponse(success=True, message=_sc2_ei_msg, session_id=session_id, bot_name=client.bot_name)
+
             # Dacă user neagă explicit → resetează time și re-întreabă ora (PRIMUL check)
             if booking_state.get("phase") == "scheduling" and _is_negation(request.message):
                 booking_state["time"] = None
@@ -1230,11 +1284,15 @@ async def chat(
                     booking_state["day_slots"] = _sc2_nd_slots
                     _sc2_nd_is_en = language == "en"
                     _sc2_nd_lang = "en" if _sc2_nd_is_en else "ro"
-                    _sc2_nd_dn = _day_phrase_from_state(booking_state, available_days, _sc2_nd_is_en, capitalize=False)
                     _sc2_slots_str = _format_times(_sc2_nd_slots, _sc2_nd_is_en)
                     if _sc2_slots_str:
+                        # Same reasoning as the DAY-CHANGE-SC site above —
+                        # ASK_TIME_WITH_SLOTS opens a new sentence after
+                        # DAY_CHANGED_ACK's period (D-Manual-1 #6).
+                        _sc2_nd_dn = _day_phrase_from_state(booking_state, available_days, _sc2_nd_is_en, capitalize=True)
                         _sc2_nd_ask = get_message("ASK_TIME_WITH_SLOTS", _sc2_nd_lang).format(day=_sc2_nd_dn, times=_sc2_slots_str)
                     else:
+                        _sc2_nd_dn = _day_phrase_from_state(booking_state, available_days, _sc2_nd_is_en, capitalize=False)
                         _sc2_nd_ask = get_message("ASK_TIME_NO_SLOTS", _sc2_nd_lang).format(day=_sc2_nd_dn)
                     _sc2_nd_msg = get_message("DAY_CHANGED_ACK", _sc2_nd_lang) + " " + _sc2_nd_ask
                     _sc2_nd_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
@@ -1884,6 +1942,15 @@ async def chat(
                         logger.error(f"[{client_id}] GPT escalation failed (turn classification QUESTION): {e}")
                         _q_answer = get_message("OPENAI_GENERIC_ERROR", _cls_lang)
                     _field_q = _cls_field_prompt()
+                    # D-Manual-1 #9: the answering_question=True prompt tells GPT
+                    # not to ask for the next field itself, but GPT doesn't always
+                    # follow that — when it asks anyway, appending Python's own
+                    # re-ask below would ask the SAME field twice in one reply
+                    # ("Cum vă numiți?" ... "cum vă numiți?"). Suppress only the
+                    # append, not the GPT answer itself.
+                    if _field_q and gpt_reply_already_asks_field(_q_answer, _expected_field):
+                        _diag(f"[CLASSIFY] QUESTION(other) → GPT already asked for {_expected_field!r}, suppressing Python re-ask")
+                        _field_q = ""
                     _q_reply = f"{_q_answer} {_field_q}" if _field_q else _q_answer
                     _qgpt_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
                     await session_svc.save_messages(session_id, request.message, _q_reply, booking_state=_qgpt_clean)

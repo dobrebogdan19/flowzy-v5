@@ -53,7 +53,9 @@ async def test_s15_time_taken_shows_nearest_and_full_list_no_invention(
 
     t = await convo.send(f"la ora {REQUESTED_TIME}")
 
-    expected_day = _day_phrase_from_entry(MONDAY, is_english=False, capitalize=False)
+    # D-Manual-1 #6: ASK_TIME_WITH_SLOTS opens a new sentence right after
+    # TIME_REQUESTED_TAKEN's own question mark — capitalized.
+    expected_day = _day_phrase_from_entry(MONDAY, is_english=False, capitalize=True)
     expected_times = _format_times(MONDAY["slots"], is_english=False)
     # The full list is a summary (first three + "și încă câteva ore"), not
     # every slot named individually - confirms it went through

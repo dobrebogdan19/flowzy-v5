@@ -45,11 +45,12 @@ async def test_s5_day_changed_mid_flow_drops_stale_time_and_acks_new_day(
     # ── Changes their mind about the day instead of giving a time ──
     t = await convo.send("de fapt miercuri")
 
-    # chat.py's day-change short-circuit renders the day phrase with
-    # capitalize=False (unlike generate_booking_message()'s own
-    # ASK_TIME_WITH_SLOTS branch, which capitalizes) — verified against
-    # chat.py:660.
-    expected_day_phrase = _day_phrase_from_entry(WEDNESDAY, is_english=False, capitalize=False)
+    # D-Manual-1 #6: DAY_CHANGED_ACK ends with a period, so ASK_TIME_WITH_SLOTS'
+    # own "{day} am liber..." opens a NEW sentence right after it — capitalized,
+    # matching generate_booking_message()'s own ASK_TIME_WITH_SLOTS branch. Used
+    # to render capitalize=False here (a real inconsistency, fixed this session —
+    # see the transcript's "duminică, 25 iulie nu lucrăm." defect, same root cause).
+    expected_day_phrase = _day_phrase_from_entry(WEDNESDAY, is_english=False, capitalize=True)
     expected_times = _format_times(WEDNESDAY["slots"], is_english=False)
     expected_ask = get_message("ASK_TIME_WITH_SLOTS", "ro").format(day=expected_day_phrase, times=expected_times)
     expected_msg = get_message("DAY_CHANGED_ACK", "ro") + " " + expected_ask

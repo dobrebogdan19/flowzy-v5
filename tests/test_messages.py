@@ -175,7 +175,7 @@ class TestT06cByteIdenticalRewire:
 
     @pytest.mark.unit
     def test_invalid_email(self):
-        assert get_message("INVALID_EMAIL", "ro") == "Email invalid. Ce email ai?"
+        assert get_message("INVALID_EMAIL", "ro") == "Email invalid. Care este adresa dumneavoastră de email?"
         assert get_message("INVALID_EMAIL", "en") == "Invalid email. What's your email?"
 
     @pytest.mark.unit

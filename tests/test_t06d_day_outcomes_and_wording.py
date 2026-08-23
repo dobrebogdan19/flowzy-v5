@@ -293,7 +293,9 @@ class TestBuildDayOutcomeMessage:
     def test_closed_weekday_names_the_requested_day_and_the_first_open_day(self):
         candidate = date(2026, 8, 23)  # Sunday
         msg = build_day_outcome_message(DAY_OUTCOME_CLOSED_WEEKDAY, "ro", WINDOW, requested_date=candidate)
-        assert "duminică, 23 august" in msg
+        # D-Manual-1 #6: {day} opens this sentence ("Duminică nu lucrăm..."),
+        # capitalized - unlike {next_day} below, which stays mid-sentence.
+        assert "Duminică, 23 august" in msg
         assert "nu lucrăm" in msg
         assert "marți, 18 august" in msg
 
@@ -302,7 +304,9 @@ class TestBuildDayOutcomeMessage:
         window_missing_thursday = [d for d in WINDOW if d["date"] != "2026-08-20"]
         candidate = date(2026, 8, 20)
         msg = build_day_outcome_message(DAY_OUTCOME_FULL, "ro", window_missing_thursday, requested_date=candidate)
-        assert "joi, 20 august" in msg
+        # D-Manual-1 #6: {day} opens this sentence ("Joi este ocupat..."),
+        # capitalized - same reasoning as closed_weekday above.
+        assert "Joi, 20 august" in msg
         assert "este ocupat" in msg
         # next entry after the 20th in this fixture is the 21st
         assert "vineri, 21 august" in msg
@@ -451,7 +455,9 @@ class TestSite2DayChangeShortCircuit:
         assert response.status_code == 200
         msg = response.json()["message"]
         assert msg.startswith(get_message("DAY_CHANGED_ACK", "ro"))
-        assert "joi, 20 august" in msg  # day-phrase, not raw "JOI 20 AUGUST"
+        # D-Manual-1 #6: ASK_TIME_WITH_SLOTS opens a new sentence right after
+        # DAY_CHANGED_ACK's period, so the day phrase is capitalized.
+        assert "Joi, 20 august" in msg  # day-phrase, not raw "JOI 20 AUGUST"
         assert "JOI" not in msg
         assert "la 14:00" in msg and "14:30" in msg  # through _format_times()
         assert "Ore disponibile:" not in msg  # old hand-rolled label is gone
@@ -477,7 +483,9 @@ class TestSite3RejectedTime:
         assert response.status_code == 200
         msg = response.json()["message"]
         assert "20:00 este ocupat" in msg
-        assert "marți, 18 august am liber" in msg
+        # D-Manual-1 #6: ASK_TIME_WITH_SLOTS opens a new sentence after
+        # TIME_REQUESTED_TAKEN's own question mark, so the day is capitalized.
+        assert "Marți, 18 august am liber" in msg
         assert "La ce oră vă așteptăm?" in msg
 
 

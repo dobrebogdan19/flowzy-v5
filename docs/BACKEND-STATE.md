@@ -9,6 +9,57 @@ Append. Do not rewrite history. Do not delete entries.
 
 ## Current position
 
+**Active task:** none — **FIX-MANUAL-1 (nine manual-testing defects) done,
+Session 51.** Dobre drove a real conversation through the widget against
+`demo_professional_ro` on live Postgres with a working Google Calendar
+token; nine defects surfaced that the 795-test suite never caught. All nine
+fixed (informal greeting x2 sources, no anti-invention constraint on
+idle/Starter, fuzzy matching whole-string vs per-word, `INVALID_EMAIL`'s
+own text, two new day-outcomes for ambiguous bare day/month input, a
+non-date-punctuation guard plus a weekday-capitalization fix at 5 sites, a
+two-message email-correction flow, and a GPT-already-asked duplicate-
+question suppression). T0.9's (Session 22) anti-invention Finding is now
+resolved. Baseline moved from `1 failed, 795 passed, 8 skipped` to `1
+failed, 819 passed, 8 skipped` (24 new tests, same single known-red
+failure, unchanged in character). See D52 and Session 51's log entry.
+
+---
+
+## Previous position (Session 50)
+
+**Active task:** none — **T7.5 (job scheduler) approval gate: comparison
+written, Session 50. Nothing implemented, nothing selected.** Per the
+roadmap's own APPROVAL GATE, this session enumerated 5 candidate scheduling
+mechanisms against the "survives a redeploy" / "no double-fire across 4
+workers" requirements and reported them to Dobre — no code, no dependency,
+no migration. Baseline unchanged from T8.5 (`1 failed, 795 passed, 8
+skipped`) because nothing ran.
+
+**Finding that changes the picture: D14's own precondition for starting
+T7.5 is not met.** D14 and the roadmap both say T7.5 "cannot start before
+Postgres is live" / "strictly after the Postgres migration is complete."
+Checked directly this session (not assumed): `app/config.py`'s
+`DATABASE_URL` default is still `sqlite:///./data/flowzy.db`, and
+`docs/BACKEND-FACTS.md` §7 (unchanged since T7, re-confirmed this session)
+still says production is SQLite on an ephemeral filesystem. No task in
+`docs/BACKEND-ROADMAP.md` migrates production to Postgres — the only
+Postgres-related roadmap items are T0.8 (local Postgres for the test
+harness, explicitly out-of-scope for "Railway, the production database")
+and Session 49's local `flowzy_manual` container (manual testing only). The
+"Railway EU region migration" line in the roadmap's parking lot is flagged
+"Ops task, not code" with no owner or task number. This session produced
+the comparison anyway, since Dobre asked for it now and several candidates
+(the DB-backed job table in particular) need Postgres's real row-locking
+semantics to work at all — but whichever mechanism Dobre approves cannot
+actually be *implemented* against production until that migration happens
+or someone decides to build it against SQLite first and accept its
+single-writer-lock limitations. See Session 50's log entry for the full
+comparison and D14 above.
+
+---
+
+## Previous position (Session 48)
+
 **Active task:** none — **T8.5 (fix the GDPR data export) is done, Session
 48.** `GET /gdpr/data-export/{client_id}` (returned every customer's
 appointments for the whole tenant, no session data) is now
@@ -1488,10 +1539,11 @@ verification repeated there before this is truly done end-to-end.
 | T7 | done | Session 44 (added + done) | Retention + log hygiene: `ChatSession` 30 days from `created_at` (D13, enforced), `Appointment` 24 months from `appointment_date` (D47, new); both enforced by the pre-existing hourly per-worker loop (`chat.py`'s `cleanup_expired_sessions()`), not a new scheduler; safety under 4 concurrent workers proved on Postgres (plain conditional DELETE, no read-modify-write). `cleanup_usage.py` confirmed NOT wired into prod (Procfile/railway.json/no CI). 4 raw-message log sites moved INFO→DEBUG; log rotation cap (10MB×5, pre-existing) kept and argued. GDPR erasure response `message` key fixed (baseline moved 2→1 failed). A second, larger, unfixed logging-hierarchy defect found and filed. See D47 and Session 44's log entry |
 | T7.1 | done | Session 45 (added + done) | Logging-hierarchy fix: `get_logger()` namespaces every non-"flowzy" name under `"flowzy."`, making service/router loggers real descendants that inherit `"flowzy"`'s level and handlers — `LOG_LEVEL=INFO` now actually produces INFO output, ERROR reaches `logs/errors.log` through JSONFormatter. Re-audit found and fixed 4 more PII sites the broken hierarchy had been accidentally hiding (`chat.py`'s `[booking] Extracted:` dict, 5 `email_service.py` sites, `main.py`'s GDPR-deletion log) plus a SQLAlchemy-exception-parameter class of leak, closed with `hide_parameters=True` on the engine. Found and fixed a real bug in T7's own proof test along the way (Postgres-only failure, root-caused to `caplog.set_level(DEBUG)` no longer reaching "flowzy"'s descendants post-fix, masked on SQLite by an unrelated `aiosqlite` DEBUG-echo coincidence). See D48 and Session 45's log entry |
 | T6.5 | done | Session 46 (added + done) | Closes T6's own Shape A availability Finding (D46 point 1): `get_busy_slots()` now returns `None` (distinct from `[]`) when availability can't be determined at all, propagated through `get_available_slots()`/`get_next_available_days()` (aborts the scan, doesn't cache a failure)/`is_slot_available()` (now `Optional[bool]`). New `CALENDAR_CANNOT_VERIFY` message (Dobre-approved, RO/EN) fires at two sites: `chat.py`'s day/time-ask short-circuit (gated to `phase == "collecting"` so it never interferes with the scheduling-phase "da" turn) and `AppointmentService.create_appointment()`'s booking-time guard (refuses to create a row into an unverified slot, notifies the owner directly since no row exists to mark `calendar_sync_failed_at` on). Distinct from the existing "genuinely no slots" wording, proven by a same-call-site contrast test. `CalendarFake.set_availability_no_token()` added. Fixed 3 stale `test_services.py` unit tests that pinned the bug being closed (stubbed `get_busy_slots()` directly instead, preserving their real intent) and updated `TestD5ZeroGptCallsPreserved`'s final assertion (its own calendar setup silently depended on the same bug at the booking-time step — Session 43's log already flagged this as a "harmless" side effect that T6.5 makes not harmless). 4 new tests. See D49 and Session 46's log entry |
-| T7.5 | not started | — | approval gate on scheduling mechanism; strictly after Postgres migration — see D14 |
+| T7.5 | awaiting approval | Session 50 (comparison written, no code) | approval gate on scheduling mechanism; comparison of 5 candidates reported to Dobre, no mechanism selected; **D14's own precondition is not met — production is still SQLite on an ephemeral filesystem, no Postgres migration task exists in this roadmap yet** — see Session 50's log entry |
 | T7.6 | not started | — | Professional tier only; independent of T7.5 — see D13 and the open questions logged in T7.6's roadmap entry |
 | T8 | done | Session 47 (added + done) | Encryption at rest for `Client.google_token`/`Client.email_config` (SMTP credentials): Fernet (`app/utils/crypto.py`), applied transparently via two SQLAlchemy `TypeDecorator`s on the two columns — self-describing ciphertext (an `enc:v1:` prefix for `google_token`'s `Text` column; a JSON string vs. object for `email_config`'s `JSON` column), no schema change. `CREDENTIAL_ENCRYPTION_KEY` validated at `Settings` construction (missing/malformed key crashes at import, before any request); a second, DB-touching startup check (`main.py::_verify_credential_encryption()`) catches a well-formed-but-wrong key by trying it against every stored credential — aborts only if *all* fail (wrong key), logs+notifies+continues if *some* fail (damaged rows). Decryption failure never returns a working credential: calendar rides T6.5's existing `None`-propagation unchanged; email got a new, explicit `credentials_corrupted` flag and skips the customer-facing send while notifying the owner through the same `send_owner_alert()` seam T5/T6 already use (built this session, not a parallel channel — see D50's Correction 1). Migration `012_encrypt_client_credentials` (pure data rewrite, idempotent, refuses without the key, verified on fresh SQLite and fresh Postgres, with data, including a downgrade/re-upgrade round trip). Removed the two false "encrypted in production!" comments; found no other false claims in code. Read-only GDPR technical audit written into `docs/BACKEND-FACTS.md` §8 — two Findings filed (export not customer-scoped and missing conversation data; an SMTP owner-alert fallback edge case), neither fixed (out of this task's scope). Mechanical `test_s12` date-flakiness fix included, as invited. 26 new tests across 3 new files; `pytest -q` → `1 failed, 789 passed, 8 skipped` (see arithmetic in Session 47's log). See D50 |
 | T8.5 | done | Session 48 (added + done) | Fixed the GDPR export defect T8's audit found: `GET /gdpr/data-export/{client_id}/{email}` (was `{client_id}` only) now returns exactly one customer's data — `AppointmentService.get_customer_appointments()` plus a new `chat_sessions` key from `SessionService.get_customer_sessions()`, both sharing lookups with the corresponding erasure methods (`delete_customer_data()`'s filter; a new shared `_find_customer_sessions()` erasure now also calls) so export and erasure structurally cannot disagree. Also fixed, not just scoped around: a completed booking followed by a new one for a *different* email now gets a fresh `ChatSession` row (`chat.py`'s `phase == "done"` repeat-booking site, T3e.5/D41) — without this, export/erasure's shared content-scan could return or delete one customer's data when acting on another's request, since one session row could hold both. Splits unconditionally (argued in D51, not the narrower "only if different" — not implementable without restructuring `chat.py`, T1.5-gated). `ChatSession.customer_email` found dead (declared, never written) — comment corrected in place, filed as a Finding, not fixed (bigger change than this task). Five existing tests updated to the new URL shape with a written argument (D6); `test_s26_repeat_booking.py` re-verified unchanged. 6 new tests, 2 new files. `pytest -q` → `1 failed, 795 passed, 8 skipped` (see arithmetic in Session 48's log). See D51 |
+| FIX-MANUAL-1 | done | Session 51 (added + done) | Nine defects found in a real manual conversation against `demo_professional_ro` on live Postgres, none caught by the 795-test suite because a human types differently from a test. Fixed: (1) informal greeting, both the code fallback (`ai_service.py`, T0.9's own Finding) and 4 client configs; (2) no anti-invention constraint on the idle/Starter path (T0.9's other Finding) — added to both; (3) fuzzy service matching switched to per-word comparison (D52) so a plural ("coroane") guesses correctly, with a coverage rule to keep the pinned S16 tests green; (4) `INVALID_EMAIL`'s own approved text was informal since T0.6c, fixed; (5)/(7) new day-outcomes `DAY_OUTCOME_BARE_DAY_NEEDS_MONTH`/`DAY_OUTCOME_MONTH_NEEDS_DAY` for ambiguous bare numbers/month names; (6) a non-date-punctuation guard in `resolve_day_outcome()` stops dateparser from confidently misreading "25+7" as 25 July, plus a weekday-capitalization fix at 5 sentence-initial render sites (2 in `build_day_outcome_message()`, 3 in `chat.py`); (8) a new two-message email-correction flow at confirmation (announce, then address, tracked via a transient `_awaiting_email_correction` flag); (9) `gpt_reply_already_asks_field()` (D52) suppresses Python's own field re-ask when GPT already asked it. 24 new tests (harness + unit); the capitalization fix required updating 6 pre-existing pinned tests (argued, not weakened — see D52). `pytest -q` → `1 failed, 819 passed, 8 skipped` (795+24); `FLOWZY_TEST_DB_BACKEND=postgres pytest tests/harness -q` → 261 passed. `TestD5ZeroGptCallsPreserved` re-verified passing, traced by hand. See D52 and Session 51's log entry |
 | T9 | not started | — | |
 
 Statuses: `not started` / `in progress` / `awaiting approval` / `done` /
@@ -2168,7 +2220,8 @@ why it matters.
   grouping services into categories, so the bot asks for a category before
   a specific service, is a product feature needing config structure change
   — noted for a future task, not a wording fix.
-- 2026-08-19, T0.6f (Session 16): `demo_professional_ro`'s own
+- 2026-08-19, T0.6f (Session 16): **[RESOLVED 2026-08-23, Session 51, D52
+  — `greeting_template` corrected to "Cu ce vă pot ajuta?"]** `demo_professional_ro`'s own
   `greeting_template` (`clients/demo_professional_ro/config.json`) is
   itself informal ("Cu ce **te** pot ajuta azi?"), not the formal "vă"
   wording Dobre quoted at this task's Wording 1 item. The widget-config
@@ -2177,7 +2230,8 @@ why it matters.
   business-name-mismatch half of the defect, but the tu/vă text itself is
   config content this task was forbidden from editing — see D25 point 4.
   Dobre needs to update that one field's wording directly.
-- 2026-08-20, T0.9 (Session 22, read-only audit): **the hardcoded fallback
+- 2026-08-20, T0.9 (Session 22, read-only audit): **[RESOLVED 2026-08-23,
+  Session 51, D52]** **the hardcoded fallback
   greeting used whenever a client has no `greeting_template` is itself
   informal, contradicting D19 in code, not just in config.**
   `app/services/ai_service.py:1708` — `build_system_prompt()`'s RO fallback:
@@ -2211,7 +2265,10 @@ why it matters.
   invented-price/slot, and D10 modify/cancel coverage of the general/idle
   path) delivered as this session's report; see the six Findings below for
   the rest, ranked by customer impact.
-- 2026-08-20, T0.9 (Session 22): **no anti-invention constraint exists
+- 2026-08-20, T0.9 (Session 22): **[RESOLVED 2026-08-23, Session 51, D52 —
+  the idle branch and the Starter no-calendar prompt block both now carry
+  the anti-invention constraint; the answering_question=True escalation
+  already had it]** **no anti-invention constraint exists
   anywhere on the general/idle-path system prompt** — the path Starter
   clients always use, and Professional clients use whenever
   `booking_state.phase == "idle"` (i.e. before/between bookings, which is
@@ -2241,7 +2298,14 @@ why it matters.
   twice in the same file in the same register (Romanian, an instruction to
   GPT, not customer-facing copy); mirroring it onto the idle branch needs
   no new text from Dobre, just wiring.
-- 2026-08-20, T0.9 (Session 22): **same absence, for appointment slots —
+- 2026-08-20, T0.9 (Session 22): **[PARTIALLY ADDRESSED 2026-08-23, Session
+  51, D52 — the idle branch's anti-invention wording now explicitly covers
+  dates/hours too (not just services/prices), so GPT is told not to invent
+  a slot; `available_days` is STILL not rendered into the idle-phase prompt
+  text itself, i.e. GPT still cannot correctly ANSWER a real availability
+  question while idle, only refuse to invent one — that part of this
+  Finding is still open, deliberately not widened into this session's
+  scope]** **same absence, for appointment slots —
   and on the idle path the data isn't even present to check against.**
   `chat.py:695` passes `available_days if is_professional else None` into
   `build_system_prompt()` regardless of phase, but
@@ -8629,3 +8693,514 @@ SMTP fallback edge case) are reported, not resolved — either could become
 its own task. Railway log retention, region, and the OpenAI DPA remain
 open exactly as before (§6, `docs/BACKEND-FACTS.md`) — not this task's to
 answer.
+
+### Session 49 — 2026-08-23 — PREP (local Postgres environment for manual testing)
+
+No application logic changed — this session set up a local environment
+Dobre can drive by hand through the widget, against Postgres instead of
+SQLite, so manual testing exercises the same database engine production
+will use. Read `docs/BACKEND-STATE.md`/`docs/BACKEND-DECISIONS.md`/
+`docs/BACKEND-FACTS.md` first, per instruction. Note: `### Session 48`
+(T8.5) is referenced by number in several places (`Current position`, the
+Task status table, two Findings) but its own full log entry was never
+written to this file — a pre-existing gap, not touched or backfilled here;
+this entry is numbered 49 to avoid colliding with those references.
+
+**Postgres.** The `flowzy-pg` container (Postgres 16, host port 5433 —
+5432 is held by the unrelated `noticeguard-postgres-1` project, T0.8) was
+already running. Found `flowzy_manual` already existed inside it, at
+migration `011_add_calendar_sync_failed_at` with 10 clients already
+synced — evidence of an earlier, uncompleted pass at this same prep task
+before this session picked it up; not something this session created from
+scratch. Ran `alembic upgrade head` against it: `011 →
+012_encrypt_client_credentials` applied cleanly, `alembic current` now
+reports `012_encrypt_client_credentials (head)`.
+
+**Encryption key.** `CREDENTIAL_ENCRYPTION_KEY` (T8, D50) is a required
+setting — `Settings()` construction raises without it, so the app cannot
+boot at all right now, against SQLite or Postgres, until one is set; this
+isn't specific to manual testing. Generated one with
+`Fernet.generate_key()` and added it to the local `.env`. Key value itself
+is not recorded here or in the report, per the task's own instruction.
+
+**Sync.** `POST /api/sync-clients` against `flowzy_manual`: `{"created":
+0, "updated": 10, "skipped": 0, "errors": 0}` — the 10 clients already
+present (from the earlier incomplete pass) were refreshed from their
+folders, none newly created. `demo_professional_ro` confirmed: plan
+`professional`, vertical `dental`, language `ro` (`widget_config.language`),
+`api_key` present (`api_key IS NOT NULL` — true, D1). `service_durations`
+(11 services, 30–120 min) and `schedule` (Mon–Fri 09:00, Sat 10:00–14:00,
+Sun closed) both loaded correctly from `clients/demo_professional_ro/config.json`.
+
+**Calendar/email state (reported, not changed).** `google_token`: none
+(`IS NOT NULL` → false) — scenario (a) from the task, no live Google
+account connected, none fabricated. T6.5 applies: the bot will answer
+"Momentan nu pot verifica disponibilitatea. Vă rugăm să sunați la {phone}"
+(0721 234 567) instead of inventing hours — **this is correct behaviour,
+not a defect**; any of the 27 scenarios that get past the day/time ask
+cannot be completed without a real calendar connection.
+`email_config`: present but with blank `smtp_user`/`smtp_pass`/`from_email`
+in `clients/demo_professional_ro/config.json` — `EmailService` falls back
+to the global `settings.SMTP_USER`/`SMTP_PASS` (a real Gmail account,
+already in `.env`) whenever the client-level value is empty
+(`app/services/email_service.py:51-52`). **Confirmation emails for this
+client will actually attempt to send**, via the shared fallback path D11
+calls "a documented exception, not the default" — not a fake/disabled
+path.
+
+**Server.** Two stale, unresponsive `uvicorn main:app --reload --port
+8001` processes (PIDs 17988/11588, one running since the prior day) were
+already squatting on port 8001 from an earlier attempt at this task —
+killed, cause of the hang not investigated further (out of scope). Started
+a fresh one with `--reload`, pointed at `flowzy_manual`; confirmed healthy
+(`GET /health` → 200) and confirmed `GET /demo/demo_professional_ro` → 200
+(8963 bytes).
+
+**Log rotation blocker.** `logs/flowzy.log` was already stuck at its 10MB
+`RotatingFileHandler` cap (last written the prior evening) — every write,
+from any process, failed `doRollover()`'s `os.rename` with `WinError 32`
+("used by another process"), which per `RotatingFileHandler.emit()`'s
+control flow means the log record itself was silently dropped, not just
+the rotation. Root cause not identified (no live app process held the
+file — direct open-for-append succeeded, only rename/delete was blocked,
+consistent with something external re-touching the file, e.g. AV/indexer/
+cloud sync — not confirmed). Flagged to Dobre rather than worked around
+silently, since clearing it destroys ~15 hours of pre-existing log
+history outside this task's stated scope; he approved truncating it.
+Confirmed fixed: the sync-clients call and the sanity chat message both
+now appear in `logs/flowzy.log` in the configured JSON format immediately
+after.
+
+**Sanity check.** `POST /api/chat/demo_professional_ro` with `{"message":
+"salut"}` → `"Bună! 😊 Sunt Ana de la DentPlus Clinic. Cu ce vă pot ajuta
+azi?"`. The request appears in `logs/flowzy.log`
+(`flowzy.app.routers.chat`, `client_id=demo_professional_ro`,
+`endpoint=/chat`) — confirms T7.1's hierarchy fix still holds on a real
+manual run, and confirms no raw message text reaches the log at this
+level (D48).
+
+Did not: change any file under `app/`, `main.py`, `migrations/`, or any
+`clients/{id}/` config; touch the test suite or harness; connect a real
+Google account or fabricate a token; commit anything.
+
+Updated `docs/BACKEND-STATE.md` (this entry), `docs/BACKEND-FACTS.md`
+(new §9, the manual-testing environment, for reproducibility). No
+`docs/BACKEND-DECISIONS.md` change — nothing decided this session, only
+executed.
+
+Open questions: `logs/flowzy.log`'s rotation lock's root cause is still
+unknown — if it recurs, worth a real investigation (Sysinternals `handle.exe`
+or equivalent) rather than truncating again by default. Session 48's
+missing log entry (see above) is a pre-existing docs gap, still open.
+
+### Session 50 — 2026-08-23 — PREP follow-up (copy a live Google Calendar token into flowzy_manual)
+
+Continuation of Session 49. No application logic changed. Dobre pointed
+out `flowzy_manual` is a fresh database, so `demo_professional_ro` has no
+`google_token` there — the token he authorized months ago lives in the old
+SQLite dev database, `data/flowzy.db`. Asked to report first, then copy it
+across only if still valid.
+
+**(1) Source state, verified not assumed.** `data/flowzy.db`'s
+`alembic_version` is `008_add_appt_slot_unique` — before migration 009
+(`vertical`), 011 (`calendar_sync_failed_at`), and 012 (credential
+encryption). Confirmed directly: `PRAGMA table_info(clients)` shows no
+`vertical`/`calendar_sync_failed_at` columns, so a plain `select(Client)`
+via the current ORM model would fail on this file (missing-column error) —
+answers the task's migration-state question: **012 has not run here, and
+neither have two schema migrations before it.** `demo_professional_ro.google_token`
+is 745 chars, does not start with `enc:v1:` → **plaintext** (consistent with
+pre-012). Parsed as JSON: has `refresh_token`, `client_id`, `client_secret`,
+`token_uri`, scope `calendar.events`, stored `expiry`
+2026-08-20T15:41:32Z (the access token, expected to be stale — irrelevant
+to whether the refresh_token still works).
+
+**(2) Refresh attempted for real, not inferred from the timestamp.** Loaded
+the raw JSON into `google.oauth2.credentials.Credentials` and called
+`creds.refresh(Request())` directly (live call to Google's token endpoint,
+same call `calendar_service.py`'s `_authenticate()` makes). **Refresh
+succeeded** — `creds.valid` True afterward, new access-token expiry ~1
+hour out. The refresh_token was not dead despite the Testing-mode 7-day
+warning in the task; not guessed, observed.
+
+**Copy.** Read the source column value directly (already established
+plaintext, so no decryption step was needed — `EncryptedText`'s own
+`decrypt_value()` would have returned it unchanged either way, per its
+legacy-passthrough branch). Wrote the **refreshed** token (not the stale
+pre-refresh one) into `flowzy_manual`'s `demo_professional_ro` row through
+the ORM — `select(Client)`/`client.google_token = refreshed_json`/
+`commit()` against a `flowzy_manual`-pointed async engine, with
+`CREDENTIAL_ENCRYPTION_KEY` set in the process — so `EncryptedText`
+encrypted it on the way in. Verified two ways: re-read through the same
+session (`json.loads()` on the decrypted value round-tripped clean, has
+`refresh_token`), and a direct `psql` read of the column showing `enc:v1:`
+ciphertext, not plaintext — the token is not sitting in `flowzy_manual` in
+the clear.
+
+**Verified live, not just written.** Drove a real booking conversation
+through `POST /api/chat/demo_professional_ro` (service → name → email →
+day) against the already-running `--reload` server, no restart needed.
+Reply to "maine": *"Luni, 24 august am liber la 09:00, 09:30, 10:00 și încă
+câteva ore. La ce oră vă așteptăm?"* — a real slot list, not
+`CALENDAR_CANNOT_VERIFY`. A second day ("marți") returned *"Am schimbat
+ziua. marți, 25 august am liber între 09:00 și 19:00. La ce oră vă
+așteptăm?"* — also real. T6.5's fallback message is gone for this client
+now that a valid token is present.
+
+**Email boundary confirmed.** `send_confirmation()` (the only call site
+that sends a customer-facing confirmation email) is called from exactly
+one place, `appointment_service.py:279`, inside `create_appointment()` —
+reached only once a booking is actually confirmed, not during an
+availability check. The day-request conversation above stopped short of
+confirming, and `logs/flowzy.log` shows no email/SMTP activity beyond the
+one startup line ("Email (global SMTP): configured") for the whole
+session — confirms nothing in the availability-check path sends mail
+unexpectedly. The global-SMTP-fallback fact from Session 49 stands: once a
+booking *is* completed during manual testing, the confirmation email will
+be a real send via `settings.SMTP_USER`/`SMTP_PASS` (the real Gmail
+account), because this client's own `email_config` has blank credentials.
+
+Did not: modify `data/flowzy.db` (the refreshed token was written only to
+`flowzy_manual`; the old dev database still holds the pre-refresh token —
+if it's reused later, `_authenticate()` will just refresh it again itself,
+same as any normal load); complete an actual booking (stopped at the
+day-slot response, deliberately, to avoid creating a real calendar event
+and sending a real email as a side effect of a verification step nobody
+asked for); touch `app/`, `migrations/`, the test suite, or any
+`clients/{id}/` config; commit anything.
+
+Updated `docs/BACKEND-STATE.md` (this entry). No `docs/BACKEND-FACTS.md`
+change needed — §9 (Session 49) already documents the manual-testing
+environment; the calendar-token caveat there is now stale in the sense
+that a token exists, but re-deriving "is it still valid" from a doc would
+be wrong on any future date anyway, so it's left as "confirm live" rather
+than hard-coding today's result as a fact.
+
+Open questions: none new. The refreshed token in `flowzy_manual` is a
+short-lived access token plus a (so far) working refresh_token — normal
+`_authenticate()` calls during Dobre's manual testing will keep refreshing
+it automatically, same as production; no action needed unless Google
+revokes it again.
+
+---
+
+### Session 50 — 2026-08-23 — T7.5 (job scheduler, APPROVAL GATE — comparison only, no code)
+
+No application logic changed. Per T7.5's own roadmap entry, this session's
+only output is a comparison of candidate scheduling mechanisms — no
+scheduler written, no dependency added. Baseline unchanged from T8.5
+(`1 failed, 795 passed, 8 skipped`) because nothing ran.
+
+**Verified, not assumed.** `Procfile`/`railway.json`: `gunicorn -w 4 -k
+uvicorn.workers.UvicornWorker`, `numReplicas: 1` — 4 worker processes, 1
+Railway replica, confirmed current. `main.py`'s `lifespan()` starts exactly
+one background loop, `cleanup_expired_sessions()`
+(`app/routers/chat.py:71`), via `asyncio.create_task()` — one copy per
+worker, 4 independent hourly loops against one DB, as T7/D47 already
+established; grepped for any other `create_task`/background loop, found
+none. `scripts/backup_db.py`/`cleanup_usage.py` remain manual-only
+(BACKEND-FACTS §7, re-confirmed).
+
+**D47's mechanism generalizes only partly.** T7's retention deletes are
+safe across 4 workers because a plain conditional `DELETE ... WHERE col <
+cutoff` has no read-then-write step — a row already gone just doesn't
+match. A job that sends email has no equivalent "already gone" state
+without an explicit DB write to race on. The pattern that *does*
+generalize is D45's (T5) usage-alert flag: an atomic conditional `UPDATE
+... SET notified = true WHERE notified = false RETURNING *` — the worker
+whose UPDATE returns a row sends the email, the other 3 affect 0 rows and
+send nothing. This codebase has shipped and tested that exact idea twice
+(D45, D47) even though neither is a general scheduler.
+
+**Blocking finding: D14's own precondition for T7.5 isn't met.** D14 and
+the roadmap say T7.5 "cannot start before Postgres is live" / "strictly
+after the Postgres migration is complete." `app/config.py`'s `DATABASE_URL`
+default is still SQLite; `docs/BACKEND-FACTS.md` §7 still says production
+is SQLite on an ephemeral filesystem; no task in `BACKEND-ROADMAP.md`
+migrates production to Postgres (T0.8 is explicitly local-harness-only; the
+roadmap's parking lot lists "Railway EU region migration" as an unowned
+"Ops task, not code"). Reported to Dobre rather than silently proceeding —
+see Current position above. The comparison below was produced anyway since
+Dobre asked for it now, but flagged: whichever mechanism is approved cannot
+be implemented against production until that migration happens (or Dobre
+decides to build against SQLite first and accept its single-writer-lock
+semantics, which the Postgres-only concurrency-test precedent in D2/D47
+argues against trusting for a correctness proof).
+
+**Railway cron/worker-process availability:** not determinable from the
+repo — `railway.json` declares one service, no `cron` key, no second
+service. Needs the Railway dashboard/plan; flagged for Dobre to check
+rather than guessed at.
+
+**Five candidates compared** (full detail, scoring table, and
+recommendation in the session's report — BACKEND.md §9 format, delivered
+in chat, not duplicated here in full): (1) DB-backed job table with atomic
+conditional-claim, polled by the existing per-worker loop; (2) Postgres
+advisory lock / leader election; (3) Railway cron or a separate worker
+process; (4) APScheduler with a persistent job store; (5) a hosted cron
+service hitting an authenticated HTTP endpoint. Recommended: (1) — no new
+infra/dependency, reuses the conditional-UPDATE claim pattern already
+shipped twice in this codebase (D45, D47), fully testable in the existing
+harness the way T7.1 tested the DELETE race, and every other candidate
+either needs the same table underneath anyway (2, 4, 5) or depends on an
+unconfirmed Railway plan feature (3). Its sharp edge: a worker that claims
+a job (`status='running'`) and then crashes mid-send leaves a stuck row
+unless a timeout/reset sweep is built deliberately, not assumed.
+
+**T7.6 (missed-lead alert) needs on top of whichever mechanism is chosen:**
+does NOT need the general scheduler at all — it hooks onto the existing
+hourly per-worker loop, per its own roadmap entry. What it needs is a
+marker column, e.g. `ChatSession.missed_lead_alerted_at` (nullable
+Timestamp), set via the same conditional-UPDATE-wins pattern as D45's
+usage flag (`WHERE missed_lead_alerted_at IS NULL`) — closes T7.6's own
+open question (a) about re-matching the same unconverted session every
+hour for 30 days.
+
+**Monthly frequent-questions report:** reads `ChatSession.messages` (exists
+today, full transcript, per BACKEND-FACTS §3), aggregated per client.
+30-day retention is *not* automatically enough for a *calendar-month*
+report — it's a rolling 30-day window from `created_at`, not a
+month-aligned one, so a session created early in month M can already be
+past its 30-day cutoff and deleted before a report that runs even a few
+days into month M+1 gets to read it. Either the report must run within the
+first few days after month-end, or the retention window needs a few extra
+days of buffer past exactly 30. Flagged for whoever designs that task, not
+resolved here.
+
+Did not: write any scheduler code, skeleton, or dependency; select a
+mechanism (Dobre's decision, becomes a D-entry when the implementing task
+runs); touch `app/`, `migrations/`, or the test suite; run `pytest`; commit
+anything.
+
+---
+
+### Session 51 — 2026-08-23 — FIX-MANUAL-1 (nine manual-testing defects)
+
+Did: fixed all nine defects surfaced by a real manual conversation against
+`demo_professional_ro` (live Postgres, working Google Calendar token) that
+the 795-test suite never caught, in the order the task specified.
+
+**(1) Informal greeting.** `app/services/ai_service.py`'s hardcoded RO
+fallback greeting (used by any client with no `greeting_template` —
+T0.9's own Session 22 Finding) corrected from "Cu ce te pot ajuta?" to
+"Bună ziua! ... Cu ce vă pot ajuta?". Read all 10 `clients/*/config.json`
+directly (not the 8 T0.9 audited — 2 more, `notariat_demo`/
+`service_auto_demo`, exist now and were already formal). Found 4 informal
+greeting fields beyond the already-filed `demo_professional_ro`
+`greeting_template` (Session 16/T0.6f): `demo_professional_ro`'s
+`greeting_template` itself, `demo_starter`, `demo_starter_ro`,
+`dobre_starter`'s `welcome_message`. Fixed all 4 — only greeting fields
+touched, nothing else in those configs, per the task's own constraint.
+`demo_professional`/`derma_clinic` were already formal; English clients are
+N/A (no T-V distinction).
+
+**(2) Invented services (most serious).** Confirmed T0.9's structural
+Finding exactly: `_build_booking_instruction()`'s `phase not in
+("collecting","scheduling")` branch (the idle path — Starter clients
+always, Professional clients before/between bookings) was one line with no
+anti-invention wording; the Starter (no-calendar) prompt block never called
+`_build_booking_instruction()` at all. Added the anti-invention constraint
+(dates/prices/services/hours, matching the collecting/scheduling branch's
+existing wording) plus the approved "I don't have that information"
+fallback phrasing (now naming the real `phone`, threaded as a new
+parameter) to both. The `answering_question=True` mid-booking escalation
+already had it — left unchanged, verified by reading its own branch, not
+assumed. `available_days` still isn't rendered into the idle-phase prompt
+text (a real, separate gap T0.9 also named) — NOT fixed, would require
+surfacing real slot data into a prompt that currently has none, judged
+materially larger than "add a forbidding sentence"; filed as still-open in
+the Finding below.
+
+**(3) Fuzzy service matching, whole-string vs per-word.**
+`find_fuzzy_service_guess()` rewritten to compare the message's
+significant words (≥4 chars, diacritics-stripped) against each service
+name's own significant words, instead of the whole message against the
+whole name. Filler-word guard: a word under 4 chars is never a match
+candidate on either side (same floor the function already used for whole
+names) — this is what keeps "de" (as in "consultatie de urgenta") from
+matching almost anything. A second rule was needed after the first attempt
+broke the pinned `test_s16_three_letters_wrong_no_guess_shows_list`: when
+the message has at least as many significant words as the service name,
+every one of the service's words must match or the service is disqualified
+outright (not merely penalized) — otherwise a badly-misspelled multi-word
+attempt could "win" on one accidentally-correct word. When the message has
+FEWER words than the service, partial coverage is allowed but penalized via
+a `(unmatched_count, summed_distance)` tuple, which is what lets a short
+reply guess into a multi-word service ("coroane" → "coroana ceramica")
+without that becoming a free pass once word counts are equal (this is also
+what stops "detartraje" — really caught earlier, by the exact/prefix tier —
+from tying "detartraj" against "detartraj ultrasonic" if it ever did reach
+the fuzzy tier). All 4 pinned S16/D36 tests still pass, verified by running
+them, not just reasoning about them. Bonus, verified directly: the
+transcript's own "alta coroana ai?" no longer risks a false fuzzy trigger
+either, since "ceramica" goes unmatched and coverage is required at that
+word count.
+
+**(4) `INVALID_EMAIL`'s own text.** Investigated per the task's explicit
+question ("second hardcoded site, or wrong key text?") — grepped `app/`
+for "Email invalid"/"invalid email" and found exactly one call site
+(`chat.py`'s Invalid email short-circuit), always via
+`get_message("INVALID_EMAIL", ...)`. Not a second site — the key's own RO
+text has been informal since T0.6c and nobody had flagged register on it
+specifically. Fixed the text. Grepped `app/messages.py` for other
+surviving informal literals per the task's own instruction: found 7 more
+(`ASK_TIME_NO_SLOTS`, `CANCELLED_MID_FLOW`, `SESSION_ALREADY_DONE`,
+`APPOINTMENT_CREATE_EXCEPTION`, `SERVICE_CHANGE_ACK_EMAIL`,
+`SERVICE_CHANGE_ACK_DAY`, `SCHEDULE_INFO_NO_DATA`) — reported, not fixed,
+consistent with the task's own instruction (given for Defect 8, applied
+here too) not to widen scope beyond what the transcript evidenced. One
+pinned test (`test_messages.py::test_invalid_email`) updated to the new
+text — an intentional wording change, not a regression to argue around.
+
+**(5)/(7) Ambiguous bare day-number/month-name input.** Two new outcomes
+in `resolve_day_outcome()`: `DAY_OUTCOME_BARE_DAY_NEEDS_MONTH` (a bare
+number like "12" with no month, resolving into the past — ambiguous about
+which month, not a deliberate past reference; a bare number resolving into
+the FUTURE is unaffected, still `DAY_OUTCOME_MATCHED`/etc as before) and
+`DAY_OUTCOME_MONTH_NEEDS_DAY` (a bare month name like "august" — an
+incomplete date, not a request beyond the window). Two new message keys,
+`ASK_WHICH_MONTH`/`ASK_DAY_IN_MONTH`. An explicit month+day naming a past
+date on purpose ("12 iulie") keeps the existing `DAY_IN_THE_PAST` wording —
+the customer WAS explicit there.
+
+**(6) Date-resolver overconfidence + capitalization.** Traced "25+7" to
+dateparser treating "+" as an ad-hoc day/month separator exactly like "."
+or "/", confidently parsing it to 25 July (reproduced directly against the
+installed `dateparser` package, not assumed). Fixed with a narrow
+character-denylist check (`+*=<>^~_|\`) inside `resolve_day_outcome()`
+itself — deliberately NOT folded into `_has_date_signal()`, which also
+gates chat.py's OUTER "is this worth treating as a date attempt at all"
+check; putting it there was tried first and made "25+7" skip the whole
+day-outcome short-circuit, falling through to a generic re-ask instead of
+the required `DAY_NOT_UNDERSTOOD` — caught by this session's own new test,
+not by inspection, and fixed by moving the check one layer in.
+Capitalization: audited every `_day_phrase_from_state`/
+`_day_phrase_from_entry` call site in both `ai_service.py` and `chat.py`
+(18 sites) by checking each one's actual template position. Found 5 real
+sites where a sentence-initial `{day}` was rendered lowercase:
+`build_day_outcome_message()`'s `DAY_OUTCOME_CLOSED_WEEKDAY`/
+`DAY_OUTCOME_FULL` branches, and 3 sites in `chat.py` where
+`ASK_TIME_WITH_SLOTS` opens a new sentence right after `DAY_CHANGED_ACK`'s
+or `TIME_REQUESTED_TAKEN`'s own closing punctuation (the day-change
+short-circuit at both collecting- and scheduling-phase, and the
+rejected-time short-circuit). All 5 fixed to `capitalize=True`; the other
+13 sites (confirmation lines, mid-sentence day-asks) were already correct
+and left untouched. This broke 6 pinned tests that had encoded the old
+(wrong) lowercase behavior as correct — `test_s11`, `test_s12`, `test_s5`,
+`test_s15`, and 3 assertions inside `test_t06d_day_outcomes_and_wording.py`
+— all updated with a comment explaining why, not silently adjusted;
+`test_s5`'s own comment used to explicitly document the inconsistency this
+session fixes. Full suite re-run after these 6 fixes, confirmed still at
+exactly the known baseline before writing any new tests.
+
+**(8) Two-message email correction.** New: `_is_email_change_intent()`
+(ai_service.py) detects an announced intent to change the email
+("alt"/"altă"/"corectez"/"greșit"/"diferit" + "email"/"mail") — deliberately
+excludes "schimb"/"altul"/"alt serviciu", already claimed by the existing
+`_is_abort()` (cancels the WHOLE booking), so the two never compete for the
+same message. At the confirmation phase (SC2 block, `chat.py`), an
+announcement with no address yet gets `ASK_EMAIL`'s existing text (matches
+the task's own approved wording verbatim) and sets a transient
+`booking_state["_awaiting_email_correction"]` flag, saved WITHOUT the usual
+underscore-key strip (same technique `_rejected_time` already uses to
+survive to the next turn). The next turn, if that flag is set, is read as
+an email attempt regardless of what it contains — an address captures and
+re-confirms (reusing `EMAIL_CHANGED_MID_FLOW` + `build_final_confirmation_message()`,
+the same one-message-case code path S7/S8 already proved); anything else
+(including a syntactically invalid address with digits, which would
+otherwise look like a day-of-month to the checks further down) gets
+`INVALID_EMAIL` and keeps the flag for another attempt. The pre-existing
+one-message case (address in the same message as the correction) is
+provably unaffected — both new blocks are gated to skip when an address
+match is already present.
+
+**(9) Duplicate field question.** Traced to `chat.py`'s D20 classifier,
+QUESTION(other) collecting-phase escalation
+(`_q_reply = f"{_q_answer} {_field_q}"`) — confirmed `answering_question=True`
+IS passed correctly at this call site (the task's own suspicion was
+checked, not assumed) and the system prompt DOES tell GPT not to ask the
+field itself; GPT simply doesn't always follow that, and Python's own
+append was unconditional. Fixed with `gpt_reply_already_asks_field()`
+(ai_service.py) — a keyword-substring check, generalized from the
+already-existing SUFFIX mechanism (BUG 3 FIX / S14) rather than invented
+fresh, so this stays in the same deterministic, auditable style as the
+rest of T0.10's classification instead of a one-off technique for one call
+site. A structurally identical sibling site exists (SC2Q, scheduling-phase
+question handling, appends the full re-confirmation unconditionally) — NOT
+fixed, no direct transcript evidence and higher false-positive risk (the
+"confirmation" field's keywords — "confirm"/"corect" — are far more likely
+to appear by coincidence in an unrelated GPT answer than a field noun like
+"email" is), filed as a Finding below instead of half-fixing it.
+
+**Tests.** 24 new tests: `test_manual1_defect1_greetings.py` (4, unit —
+prompt-content/config, since the harness fakes GPT and can't prove it
+follows a prompt instruction), `test_manual1_defect4_invalid_email.py` (3,
+unit), `test_manual1_defect2_anti_invention.py` (3, harness — asserts the
+actual system-prompt content sent to the fake, not just the reply),
+`test_manual1_defect3_fuzzy_real_services.py` (4, harness, against
+`demo_professional_ro`'s real 11-service table, not a toy fixture),
+`test_manual1_defects_5_6_7_date_resolution.py` (5, harness),
+`test_manual1_defect8_two_message_email_correction.py` (2, harness),
+`test_manual1_defect9_duplicate_question_suppressed.py` (2, harness),
+`test_manual1_reconstructed_transcript_e2e.py` (1, harness — see the
+Finding below on why "reconstructed" and not "verbatim replay"). Every
+defect's own exact quoted transcript input was used directly where it
+reaches the intended code path; where it didn't (documented per-case: "alta
+coroana ai?" now correctly reads as implicit booking intent since it
+contains "coroana", a real substring of "coroana ceramica" —
+`find_service_in_message()`'s own exact/prefix tier, unrelated to any bug
+— so it can't reach the idle-phase GPT prompt this session needed to
+assert on; "detartraje" is caught by the same exact/prefix tier one step
+before the fuzzy tier this session needed to exercise), a substitute input
+reaching the SAME code path was used instead and the substitution is
+documented in the test itself.
+
+**`TestD5ZeroGptCallsPreserved` (D5).** Re-verified passing directly, then
+traced its 8 turns by hand against every change this session made: turns
+1-6 (intent→service→name→email→day→time→FINAL_CONFIRMATION) never reach
+any changed code — Defect 2's prompt changes are idle/Starter-path only and
+none of these 6 turns is idle; Defect 3's fuzzy tier never runs ("Tuns
+bărbați" exact-matches); Defect 5/6/7's new `resolve_day_outcome()` checks
+sit strictly after the `matched is not None` early return, and turn 5's
+"marți" matches on the pre-existing weekday-name step, returning before any
+of the new checks run. Turn 7 ("am gresit, e ion.corect@test.ro") is
+exactly Defect 8's own SC2 block — the new `_awaiting_email_correction`
+check is gated on a flag that starts unset, and the new intent-announcement
+check is gated on `not _sc2_email_match`, which is False here (a real
+address IS present) — both new blocks are structurally inert for this
+turn, confirmed by the test still passing. Turn 8 ("da") is SC-CONFIRM, an
+earlier, separate gate Defect 9 doesn't touch.
+
+**Verification.** `pytest -q` → `1 failed, 819 passed, 8 skipped` (795 + 24
+new; same single known-red `test_rate_limit_headers` failure, unchanged in
+character, not touched). `FLOWZY_TEST_DB_BACKEND=postgres pytest
+tests/harness -q` → `261 passed`.
+
+Did not: restructure `chat.py` (T1.5 still gated) — every change is
+additive or in-place; weaken D5, D19, D23, or D42; touch the known-red
+failure; fix the 7 other informal `app/messages.py` literals found during
+Defect 4's grep, or the SC2Q sibling site found during Defect 9's
+investigation (both filed as Findings instead, per the task's own
+instruction not to widen scope without direct transcript evidence); commit
+anything (Dobre commits, per the task's own instruction).
+
+Findings (not fixed, filed for a future task): (a) `available_days` still
+isn't rendered into the idle-phase system prompt — GPT is now told not to
+invent a slot while idle, but still can't correctly ANSWER a real
+availability question there (T0.9's original Finding, only half-closed);
+(b) 7 more informal literals in `app/messages.py` beyond `INVALID_EMAIL`
+(listed above under (4)); (c) the SC2Q scheduling-phase question-answering
+site (`chat.py`) has the same unconditional-append shape Defect 9 fixed
+elsewhere, but for the confirmation re-render rather than a field
+question — same fix mechanism would apply, not applied, no direct evidence
+it fires in practice; (d) the task's own "THE TRANSCRIPT" section was left
+as its unfilled placeholder this session — only the quotes embedded in each
+defect's own write-up were available, so the "replay the whole transcript"
+test is a documented reconstruction from those fragments, not a verbatim
+replay; flagged in case the real transcript exists somewhere and should be
+attached to a future session for a genuine replay.
+
+Broke and fixed: the capitalization fix (Defect 6) broke 6 pinned tests
+that had encoded the old, wrong lowercase behavior — all fixed with
+comments explaining why, as part of this session, not left red. See "(6)"
+above for the full list.

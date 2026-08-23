@@ -290,26 +290,43 @@ def _fuzzy_service_threshold(length: int) -> int:
 
 def find_fuzzy_service_guess(message: str, service_durations: Optional[dict]) -> List[str]:
     """
-    Services within edit distance of the (noise-stripped, diacritics-
-    stripped) whole message, compared to each (diacritics-stripped) whole
-    service name - only the services at the SINGLE BEST distance found, so
-    a service that's merely within threshold but strictly farther than the
-    best match doesn't create a false ambiguity. Caller distinguishes: one
-    result -> guess and ask for confirmation; two or more (tied at the same
-    best distance) -> ask which, same as find_service_candidates' own
-    ambiguous case; zero -> no guess, existing service-list fallback
-    unchanged.
+    Services with a word within edit distance of a word in the (noise-
+    stripped, diacritics-stripped) message - compared PER WORD, not whole-
+    string against whole-string (D-Manual-1 #3: "coroane" vs "coroana
+    ceramica" is 4 edits apart as whole strings, but "coroane" vs the word
+    "coroana" is 1). Each service's score is its single closest word-pair
+    distance; only services at the SINGLE BEST distance across all services
+    are returned, so a service that's merely within threshold but strictly
+    farther than the best match doesn't create a false ambiguity. Caller
+    distinguishes: one result -> guess and ask for confirmation; two or more
+    (tied at the same best distance) -> ask which, same as
+    find_service_candidates' own ambiguous case; zero -> no guess, existing
+    service-list fallback unchanged.
 
-    Comparing the WHOLE message (not per-word) matches the table's own S16
-    example - a full misspelling of the service name with no other text -
-    and keeps this a single, auditable comparison per service rather than a
-    substring-alignment search. _NAME_NOISE_RE strips the same booking-verb
-    filler ("vreau", "aș dori", "o", "programare"...) already stripped
-    before name inference, so "vreau cpnsulatia de urgenta" compares as
-    just "cpnsulatia de urgenta". A message that still contains substantial
-    extra text after stripping simply won't be close enough to any service
-    to guess - falls through to the unchanged list/redirect, not a defect,
-    since the table's own ceiling (2 characters) rules that out anyway.
+    Filler-word guard: a word shorter than 4 (diacritics-stripped) chars is
+    never used as a match candidate on EITHER side - same floor
+    _fuzzy_service_threshold already applied to whole names (threshold 0
+    below 4 chars). Without this, a short common word like "de" (as in
+    "consultatie de urgenta") would be one edit from dozens of unrelated
+    short words and match almost anything the customer types. _NAME_NOISE_RE
+    strips the same booking-verb filler ("vreau", "aș dori", "o",
+    "programare"...) already stripped before name inference, so "vreau
+    cpnsulatia de urgenta" compares as "cpnsulatia de urgenta" - "de" is then
+    excluded by the length floor, not by the noise regex.
+
+    Coverage rule (needed to keep the pinned S16/D36 tests green): if the
+    message has AT LEAST as many significant words as the service name, the
+    customer plausibly attempted the whole name, so every one of the
+    service's words must find a match or the service is disqualified
+    outright (not just penalised) - this is what keeps "cxnsyltatze de
+    urgenta" (three edits into "consultatie", the wrong word entirely) from
+    guessing "Consultatie de urgenta" just because "urgenta" happens to
+    match exactly. If the message has FEWER significant words than the
+    service name, the customer plausibly typed only part of it, so an
+    unmatched service word doesn't disqualify - it's still penalised via the
+    score tuple below, which is what lets a short reply guess into a
+    multi-word service without that becoming a free pass for wrong replies
+    once the word counts are equal.
     """
     if not service_durations:
         return []
@@ -317,19 +334,45 @@ def find_fuzzy_service_guess(message: str, service_durations: Optional[dict]) ->
     msg_norm = _strip_diacritics(stripped).strip()
     if not msg_norm:
         return []
+    msg_words = [w for w in msg_norm.split() if len(w) >= 4]
+    if not msg_words:
+        return []
     scored = []
     for svc in service_durations:
         svc_norm = _strip_diacritics(svc)
-        threshold = _fuzzy_service_threshold(len(svc_norm))
-        if threshold == 0:
+        svc_words = [w for w in svc_norm.split() if len(w) >= 4]
+        if not svc_words:
             continue
-        dist = _levenshtein_distance(msg_norm, svc_norm)
-        if dist <= threshold:
-            scored.append((dist, svc))
+        require_full_coverage = len(msg_words) >= len(svc_words)
+        # Score = (count of this service's words with no matching message
+        # word, sum of the matched words' distances). Tuple comparison ranks
+        # a service whose ENTIRE name is accounted for by the message ahead
+        # of one that merely shares one word with a longer name — otherwise
+        # "detartraje" would tie "detartraj" against "detartraj ultrasonic"
+        # (both contain the word "detartraj") instead of guessing the exact
+        # one-word service alone.
+        unmatched = 0
+        matched_dists = []
+        for svc_word in svc_words:
+            threshold = _fuzzy_service_threshold(len(svc_word))
+            best_for_word = None
+            for msg_word in msg_words:
+                dist = _levenshtein_distance(msg_word, svc_word)
+                if dist <= threshold and (best_for_word is None or dist < best_for_word):
+                    best_for_word = dist
+            if best_for_word is None:
+                unmatched += 1
+            else:
+                matched_dists.append(best_for_word)
+        if not matched_dists:
+            continue
+        if require_full_coverage and unmatched:
+            continue
+        scored.append(((unmatched, sum(matched_dists)), svc))
     if not scored:
         return []
-    best = min(d for d, _ in scored)
-    return [svc for d, svc in scored if d == best]
+    best_score = min(s for s, _ in scored)
+    return [svc for s, svc in scored if s == best_score]
 
 
 def _extract_time(message: str) -> Optional[str]:
@@ -619,6 +662,21 @@ _RELATIVE_DATE_PHRASES = (
     "viitoare", "viitor", "cealaltă", "cealalta",
     "peste", "săptămân", "saptaman", "luna", "week", "month", "next",
 )
+
+
+# D-Manual-1 #6: dateparser treats "+" (and other characters that never
+# appear in a real date reference here) as an ad-hoc day/month separator
+# just like "." or "/" — "25+7" confidently parses to 25 July, reading
+# "7" as the month. None of this codebase's legitimate date shapes (RO/EN
+# words, "12 iulie", "30/03", "30.03") ever contain these characters, so
+# their presence means the resolver cannot confidently interpret the
+# message at all. Deliberately NOT folded into _has_date_signal() below —
+# that function also gates chat.py's OUTER "is this worth treating as a
+# date attempt at all" check, and "25+7" should still reach that (it looks
+# enough like a date attempt to a human that the customer deserves
+# DAY_NOT_UNDERSTOOD, not a silent generic re-ask); only resolve_day_outcome()
+# itself, which decides whether to TRUST dateparser's answer, needs this.
+_NON_DATE_PUNCTUATION_RE = re.compile(r'[+*=<>^~_|\\]')
 
 
 def _has_date_signal(expression: str) -> bool:
@@ -926,6 +984,12 @@ DAY_OUTCOME_PAST = "past"
 DAY_OUTCOME_CLOSED_WEEKDAY = "closed_weekday"
 DAY_OUTCOME_FULL = "full"
 DAY_OUTCOME_BEYOND_WINDOW = "beyond_window"
+# D-Manual-1 #5: a bare day number ("12") with no month, resolved into the
+# past — ambiguous (which month did they mean?), not a deliberate past date.
+DAY_OUTCOME_BARE_DAY_NEEDS_MONTH = "bare_day_needs_month"
+# D-Manual-1 #7: a bare month name ("august") — an incomplete date, not a
+# request beyond the booking window.
+DAY_OUTCOME_MONTH_NEEDS_DAY = "month_needs_day"
 
 _ANOTHER_DAY_SIGNAL_WORDS = ("cealalt", "altă", "alta", "another", "different")
 
@@ -994,6 +1058,26 @@ def _extract_explicit_calendar_date(user_input: str, today: date) -> Optional[da
     return None
 
 
+_BARE_DAY_NUMBER_RE = re.compile(r'(?:pe\s+)?(\d{1,2})')
+
+
+def _is_bare_day_number(user_input: str) -> bool:
+    """True only for a day number with nothing else in the message — no
+    month, no weekday, no relative phrase. Distinguishes an ambiguous "12"
+    (which month?) from an explicit "12 iulie" naming a past month on
+    purpose (that one keeps DAY_IN_THE_PAST — the customer WAS explicit)."""
+    return bool(_BARE_DAY_NUMBER_RE.fullmatch(user_input.strip().lower()))
+
+
+def _bare_month_name(user_input: str) -> Optional[str]:
+    """The matched key from ALL_MONTH_NAMES if the ENTIRE message is just a
+    month name, else None — "august" qualifies, "12 august" and "prin
+    august" do not (those aren't ambiguous about the day, or aren't a date
+    reference this literal at all)."""
+    inp = user_input.strip().lower()
+    return inp if inp in ALL_MONTH_NAMES else None
+
+
 def resolve_day_outcome(
     user_input: str,
     available_days: List[dict],
@@ -1034,6 +1118,25 @@ def resolve_day_outcome(
             return None, DAY_OUTCOME_BEYOND_WINDOW, None
         return matched, DAY_OUTCOME_MATCHED, None
 
+    # D-Manual-1 #6: a message containing a character that never appears in
+    # a real date reference here ("25+7") cannot be confidently interpreted,
+    # no matter what dateparser (which treats "+" as an ad-hoc separator,
+    # same as "." or "/") reports below — not_understood, not a silently
+    # wrong date. Checked before the bare-month/dateparser paths below, but
+    # after find_matching_day() above so an already-correct exact/prefix/
+    # weekday match is never second-guessed by this.
+    if _NON_DATE_PUNCTUATION_RE.search(user_input):
+        return None, DAY_OUTCOME_NOT_UNDERSTOOD, None
+
+    # D-Manual-1 #7: a bare month name is an incomplete date, not a request
+    # beyond the window — ask which day, before the dateparser fallback
+    # below rolls it (via PREFER_DATES_FROM="future") to next year and
+    # reports it as beyond_window.
+    _bare_month = _bare_month_name(user_input)
+    if _bare_month is not None:
+        month_date = date(today.year, ALL_MONTH_NAMES[_bare_month], 1)
+        return None, DAY_OUTCOME_MONTH_NEEDS_DAY, month_date
+
     if not _has_date_signal(user_input):
         return None, DAY_OUTCOME_NOT_UNDERSTOOD, None
 
@@ -1042,6 +1145,12 @@ def resolve_day_outcome(
     if candidate is None:
         return None, DAY_OUTCOME_NOT_UNDERSTOOD, None
     if candidate < today:
+        # D-Manual-1 #5: a bare day number with no month is ambiguous about
+        # WHICH month once it resolves into the past — ask, don't reject.
+        # An explicit month+day ("12 iulie") is a deliberate past reference
+        # and keeps the existing DAY_IN_THE_PAST wording.
+        if _is_bare_day_number(user_input):
+            return None, DAY_OUTCOME_BARE_DAY_NEEDS_MONTH, candidate
         return None, DAY_OUTCOME_PAST, candidate
 
     weekday_key = _WEEKDAY_ORDER[candidate.weekday()]
@@ -1079,14 +1188,27 @@ def build_day_outcome_message(
         next_day = _day_phrase_from_entry(first_entry, is_en, capitalize=False)
         return get_message("DAY_IN_THE_PAST", language).format(next_day=next_day)
 
+    if outcome == DAY_OUTCOME_BARE_DAY_NEEDS_MONTH:
+        return get_message("ASK_WHICH_MONTH", language)
+
+    if outcome == DAY_OUTCOME_MONTH_NEEDS_DAY:
+        month_num = requested_date.month if requested_date else 1
+        ro_month = _RO_MONTH_NAMES[month_num]
+        month_name = _RO_TO_EN_MONTH.get(ro_month, ro_month) if is_en else ro_month
+        return get_message("ASK_DAY_IN_MONTH", language).format(month=month_name)
+
     if outcome == DAY_OUTCOME_CLOSED_WEEKDAY:
-        day_phrase = _day_phrase_from_entry(_synthetic_day_entry(requested_date), is_en, capitalize=False) if requested_date else ""
+        # D-Manual-1 #6: {day} opens this sentence ("{day} nu lucrăm...") —
+        # must be capitalized, unlike {next_day} below which is mid-sentence.
+        day_phrase = _day_phrase_from_entry(_synthetic_day_entry(requested_date), is_en, capitalize=True) if requested_date else ""
         first_entry = available_days[0] if available_days else None
         next_day = _day_phrase_from_entry(first_entry, is_en, capitalize=False)
         return get_message("DAY_OUTSIDE_WORKING_HOURS", language).format(day=day_phrase, next_day=next_day)
 
     if outcome == DAY_OUTCOME_FULL:
-        day_phrase = _day_phrase_from_entry(_synthetic_day_entry(requested_date), is_en, capitalize=False) if requested_date else ""
+        # Same reasoning as DAY_OUTCOME_CLOSED_WEEKDAY above — {day} opens
+        # DAY_REQUESTED_FULL's sentence too.
+        day_phrase = _day_phrase_from_entry(_synthetic_day_entry(requested_date), is_en, capitalize=True) if requested_date else ""
         req_iso = requested_date.strftime("%Y-%m-%d") if requested_date else ""
         next_entry = next((d for d in available_days if d["date"] > req_iso), None)
         next_day = _day_phrase_from_entry(next_entry, is_en, capitalize=False)
@@ -1252,6 +1374,28 @@ def _is_abort(message: str) -> bool:
     return any(p in msg_lower for p in abort_phrases)
 
 
+# D-Manual-1 #8: announced intent to correct the email at confirmation
+# ("am alt email") with no address yet — distinct from _is_abort() above,
+# which cancels the WHOLE booking. Deliberately excludes "schimb"/"altul"/
+# "alt serviciu" (already claimed by _is_abort's own phrase list, checked
+# earlier in chat.py) so the two never compete for the same message.
+_EMAIL_CHANGE_INTENT_WORDS = (
+    "alt", "altă", "alta", "corectez", "corectare", "greșit", "gresit", "diferit",
+)
+
+
+def _is_email_change_intent(message: str) -> bool:
+    """True if the message announces wanting to change the email address but
+    doesn't (by itself) contain one — the announcement turn of the two-
+    message pattern. Caller is responsible for checking no email is present
+    in the same message first (that's the one-message case, handled
+    separately and already correct)."""
+    msg = message.lower()
+    if "email" not in msg and "mail" not in msg:
+        return False
+    return any(re.search(r'\b' + re.escape(w) + r'\b', msg) for w in _EMAIL_CHANGE_INTENT_WORDS)
+
+
 def _is_offtopic_collecting(message: str, booking_state: dict) -> bool:
     """
     Returns True if message is clearly off-topic relative to the booking flow.
@@ -1288,6 +1432,47 @@ def _is_offtopic_collecting(message: str, booking_state: dict) -> bool:
     if _day_pattern.search(msg):
         return False
     return True
+
+
+# D-Manual-1 #9: keyword sets a GPT reply is checked against before Python
+# appends its own deterministic re-ask of the same field — reused from the
+# BUG 3 FIX / S14 SUFFIX mechanism (app/routers/chat.py), which already
+# proved this exact keyword-substring approach for "did GPT address the
+# field" during collecting-phase off-topic turns. Generalized into one
+# table so the QUESTION(other) escalation (chat.py, T0.10's classifier)
+# can reuse it instead of defining its own near-duplicate dict.
+_FIELD_ASK_KEYWORDS: Dict[str, tuple] = {
+    "service": ("serviciu", "service", "servicii", "what service", "ce serviciu"),
+    "name": ("cheamă", "cheama", "name", "numiți", "numiti", "cum te", "cum vă"),
+    "email": ("email", "mail"),
+    "day": ("zi ", "day", "când", "cand", "when", "ce zi"),
+    "time": ("oră", "ora", "time", "hour", "la ce"),
+}
+
+
+def gpt_reply_already_asks_field(reply: str, field: Optional[str]) -> bool:
+    """True if `reply`'s text already contains the keyword(s) associated
+    with `field` — used to decide whether Python's own next-field prompt
+    would duplicate a question GPT already asked in the same reply (the
+    manual-testing transcript's "Cum vă numiți?" appearing twice in one
+    message). Keyword substring matching, deliberately the same style
+    already used by the SUFFIX mechanism this generalizes rather than a
+    heavier NLP check: GPT's own booking questions are drawn from a small,
+    predictable vocabulary (the wording table), so the same keyword
+    approach that already gates the SUFFIX append is sufficient here, and
+    keeps this in the same auditable, deterministic style as the rest of
+    T0.10's classification steps instead of introducing a new technique
+    for one call site. A field with no entry in the table (unknown or
+    "confirmation") is never treated as already-asked, since a generic
+    "confirm"/"correct" match there is far more likely to be a false
+    positive than a real field name is."""
+    if not field:
+        return False
+    kws = _FIELD_ASK_KEYWORDS.get(field, ())
+    if not kws:
+        return False
+    reply_lower = reply.lower()
+    return any(kw in reply_lower for kw in kws)
 
 
 # ─── T0.10: turn classification ─────────────────────────────────────────────
@@ -1804,13 +1989,27 @@ class AIService:
         available_days: Optional[List[dict]] = None,
         schedule: Optional[dict] = None,
         answering_question: bool = False,
+        phone: str = "",
     ) -> str:
         phase = booking_state.get("phase", "idle")
 
         if phase not in ("collecting", "scheduling"):
             if is_english:
-                return 'If the user wants to book an appointment, ask what service they need.'
-            return 'Dacă utilizatorul vrea o programare, întreabă ce serviciu doresc.'
+                return (
+                    'Do NOT invent dates, prices, services or hours that are not in the '
+                    'information given to you above. If you do not have the information '
+                    'the user asked for, say so and give the contact details, for example: '
+                    f'"I don\'t have that information. I can tell you which services we '
+                    f'offer, or you can call us at {phone}."\n'
+                    'If the user wants to book an appointment, ask what service they need.'
+                )
+            return (
+                'NU inventa date, prețuri, servicii sau ore care nu apar în informațiile '
+                'primite mai sus. Dacă nu ai informația cerută de utilizator, spune că nu o '
+                'ai și oferă datele de contact, de exemplu: "Nu am informația asta. Vă pot '
+                f'spune ce servicii avem, sau ne puteți suna la {phone}."\n'
+                'Dacă utilizatorul vrea o programare, întreabă ce serviciu doresc.'
+            )
 
         if answering_question:
             # T0.10: this call is for a mid-booking question escalation only — Python
@@ -1997,7 +2196,7 @@ class AIService:
         elif is_english:
             greeting = f"Hello! I'm {bot}, the virtual assistant of {biz}. How can I help you today?"
         else:
-            greeting = f"Bună! Sunt {bot}, asistentul virtual al {biz}. Cu ce te pot ajuta?"
+            greeting = f"Bună ziua! Sunt {bot}, asistentul virtual al {biz}. Cu ce vă pot ajuta?"
 
         # Off-topic
         if offtopic_message:
@@ -2047,6 +2246,9 @@ class AIService:
                     f'Greetings template: "{greeting}"\n'
                     f'Schedule/hours/days questions (e.g. "are you open Saturday?", "what are your hours?", "do you work on weekends?") are NOT off-topic — answer from knowledge base.\n'
                     f'Off-topic: "{offtopic}"\n'
+                    f'Do NOT invent prices, services or information that is not above. If you '
+                    f'do not have it, say: "I don\'t have that information. I can tell you '
+                    f'which services we offer, or you can call us at {phone}."\n'
                     f'Appointments: cannot book online. When asked: '
                     f'"Please contact us: {phone} / {email_contact}"\n'
                 )
@@ -2063,6 +2265,9 @@ class AIService:
                 f'Template salutare: "{greeting}"\n'
                 f'Întrebările despre program/orar/zile (ex: "ești deschis sâmbătă?", "ce program aveți?", "lucrați în weekend?", "ce orar aveți?") NU sunt off-topic — răspunde din knowledge base.\n'
                 f'Off-topic: "{offtopic}"\n'
+                f'NU inventa prețuri, servicii sau informații care nu apar mai sus. Dacă nu ai '
+                f'informația, spune: "Nu am informația asta. Vă pot spune ce servicii avem, '
+                f'sau ne puteți suna la {phone}."\n'
                 f"Programări: nu poți face online. Când cineva cere: "
                 f"\"Contactați-ne: {phone} / {email_contact}\"\n"
             )
@@ -2072,7 +2277,7 @@ class AIService:
         booking_instruction = self._build_booking_instruction(
             state, is_english, confirmation_message,
             available_days=available_days, schedule=client.schedule,
-            answering_question=answering_question,
+            answering_question=answering_question, phone=phone,
         )
 
         if is_english:

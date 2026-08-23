@@ -65,7 +65,9 @@ async def test_s11_full_day_requested_instead_of_time_keeps_old_day(
     # ── Instead of a time, names a different day that turns out full ──
     t = await convo.send("25 august")
 
-    expected_full_day = _day_phrase_from_entry(_synthetic_day_entry(_requested), is_english=False, capitalize=False)
+    # D-Manual-1 #6: {day} opens DAY_REQUESTED_FULL's sentence, so it is
+    # capitalized - {next_day} below stays lowercase (mid-sentence).
+    expected_full_day = _day_phrase_from_entry(_synthetic_day_entry(_requested), is_english=False, capitalize=True)
     expected_next_day = _day_phrase_from_entry(WEDNESDAY, is_english=False, capitalize=False)
     expected_msg = get_message("DAY_REQUESTED_FULL", "ro").format(
         day=expected_full_day, next_day=expected_next_day, first_slot=WEDNESDAY["slots"][0],

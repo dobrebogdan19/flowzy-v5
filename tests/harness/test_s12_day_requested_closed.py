@@ -55,7 +55,9 @@ async def test_s12_closed_sunday_shows_real_next_open_day(
 
     requested_sunday = date(2026, 8, 23)
     assert requested_sunday.weekday() == 6  # Sunday
-    expected_day = _day_phrase_from_entry(_synthetic_day_entry(requested_sunday), is_english=False, capitalize=False)
+    # D-Manual-1 #6: {day} opens DAY_OUTSIDE_WORKING_HOURS's sentence, so it
+    # is capitalized - {next_day} below stays lowercase (mid-sentence).
+    expected_day = _day_phrase_from_entry(_synthetic_day_entry(requested_sunday), is_english=False, capitalize=True)
     expected_next_day = _day_phrase_from_entry(MONDAY, is_english=False, capitalize=False)
     expected_msg = get_message("DAY_OUTSIDE_WORKING_HOURS", "ro").format(day=expected_day, next_day=expected_next_day)
     assert t.message == expected_msg, convo

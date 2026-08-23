@@ -75,7 +75,7 @@ MESSAGES: Dict[str, Dict[str, str]] = {
     # ── Booking flow: other approved messages, LIVE at exactly one site. ──
 
     "INVALID_EMAIL": {
-        "ro": "Email invalid. Ce email ai?",
+        "ro": "Email invalid. Care este adresa dumneavoastră de email?",
         "en": "Invalid email. What's your email?",
     },
     "EMAIL_LOOKS_LIKE_TYPO": {
@@ -423,6 +423,20 @@ MESSAGES: Dict[str, Dict[str, str]] = {
     "DAY_BEYOND_WINDOW": {
         "ro": "Momentan pot face programări doar până pe {last_day}. Pentru o dată mai îndepărtată, sunați la {phone}.",
         "en": "I can currently book up to {last_day}. For a later date, please call {phone}.",
+    },
+    # D-Manual-1 #5: a bare day number ("12") with no month, that resolves
+    # into the past — ambiguous about which month, not a deliberate past
+    # reference. Distinct from DAY_IN_THE_PAST, which still fires for an
+    # explicit month+day naming a past date on purpose.
+    "ASK_WHICH_MONTH": {
+        "ro": "Pentru ce lună? Spuneți-mi data completă, de exemplu «12 septembrie».",
+        "en": "Which month? Please give me the full date, for example «12 September».",
+    },
+    # D-Manual-1 #7: a bare month name ("august") — an incomplete date, not
+    # a request beyond the booking window.
+    "ASK_DAY_IN_MONTH": {
+        "ro": "În ce zi din {month}?",
+        "en": "Which day in {month}?",
     },
     "EMAIL_CHANGED_MID_FLOW": {
         "ro": "Am notat noul email: {email}.",

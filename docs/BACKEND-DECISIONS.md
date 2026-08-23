@@ -3294,6 +3294,180 @@ row per visit rather than one row per booking).
 
 ---
 
+## D52 — FIX-MANUAL-1: nine defects from a real manual conversation, five mechanisms
+
+**Decided.**
+
+1. **Anti-invention coverage.** `_build_booking_instruction()`'s idle-phase
+   branch (`phase not in ("collecting", "scheduling")`) and the Starter
+   no-calendar prompt block in `build_system_prompt()` both now carry the
+   same anti-invention constraint the collecting/scheduling branch and the
+   `answering_question=True` escalation already had (T0.9's Finding,
+   Session 22). `phone` is threaded as a new parameter into
+   `_build_booking_instruction()` so the approved "I don't have that
+   information" fallback can name the real contact number. Deliberately
+   NOT fixed in the same pass: `available_days` still isn't rendered into
+   the idle-phase prompt text — GPT is now told not to invent a slot, but
+   still can't correctly answer a real availability question while idle.
+   Surfacing real slot data into a prompt that currently has none was
+   judged materially larger than "add a forbidding sentence" and is filed
+   as a still-open Finding (see BACKEND-STATE.md, Session 51).
+
+2. **Fuzzy service matching — whole-string to per-word, with a coverage
+   rule.** `find_fuzzy_service_guess()` now splits both the message and
+   each service name into significant words (≥4 diacritics-stripped
+   characters — words under that are never a match candidate on either
+   side, closing the "filler word matches everything" risk: "de" in
+   "consultatie de urgenta" is 2 chars, always excluded) and compares word
+   to word instead of the whole message to the whole name. A second rule
+   was needed, found empirically (not designed up front): when the message
+   has AT LEAST as many significant words as the service name, every one
+   of the service's words must match within threshold or the service is
+   disqualified outright — not merely penalized. Without this,
+   `test_s16_three_letters_wrong_no_guess_shows_list` broke, because a
+   message that gets one common word right ("urgenta") while completely
+   botching another ("cxnsyltatze" vs "consultatie", 3 edits) still scored
+   as a partial match under a naive per-word sum. When the message has
+   FEWER words than the service name, partial coverage is allowed but
+   penalized via a `(unmatched_count, summed_distance)` tuple — this is
+   what lets a one-word reply ("coroane") guess into a two-word service
+   ("coroana ceramica") without that becoming a free pass once word counts
+   are equal, and what keeps "detartraje" (had it reached the fuzzy tier —
+   in practice it's caught one step earlier, by the exact/prefix tier)
+   from tying "detartraj" against "detartraj ultrasonic" (both contain the
+   word "detartraj"; the tuple ranks the service with zero unmatched words
+   ahead of the one with one).
+
+3. **Two-message email correction.** New `_is_email_change_intent()`
+   (keyword check: "alt"/"altă"/"corectez"/"greșit"/"diferit" + "email"/
+   "mail") detects an announcement with no address yet, at the
+   confirmation phase only (`chat.py`'s SC2 block). Deliberately excludes
+   "schimb"/"altul"/"alt serviciu" — already claimed by the pre-existing
+   `_is_abort()` (cancels the WHOLE booking, checked earlier in the
+   handler) — so the two mechanisms never compete for the same message. A
+   transient `booking_state["_awaiting_email_correction"]` flag is saved
+   WITHOUT the usual underscore-key strip that every other short-circuit's
+   save call applies — the same technique `_rejected_time` already uses
+   (set by `extract_all_fields()`, read at the top of the next turn) to
+   survive to the following turn. While the flag is set, the next message
+   is read as an email attempt unconditionally — an address captures and
+   re-confirms (reusing the SAME code path the one-message case
+   S7/S8 already prove: `EMAIL_CHANGED_MID_FLOW` +
+   `build_final_confirmation_message()`); anything else, including a
+   syntactically invalid address containing digits (which the day-
+   resolution checks further down would otherwise misread as a
+   day-of-month), gets `INVALID_EMAIL` and keeps the flag for another
+   attempt.
+
+4. **GPT-already-asked detection.** `gpt_reply_already_asks_field()`
+   (`ai_service.py`) is a keyword-substring check — generalized from the
+   SUFFIX mechanism that already existed for a different call site (BUG 3
+   FIX / S14, `chat.py`) into one shared table (`_FIELD_ASK_KEYWORDS`),
+   rather than a new technique invented for this call site. Applied at
+   D20's classifier QUESTION(other) collecting-phase escalation
+   (`chat.py`) — the exact site the transcript's own duplicate ("Cum vă
+   numiți?" twice in one reply) came from. `answering_question=True` was
+   checked and confirmed already passed correctly there — the defect isn't
+   a missing/wrong argument, it's that GPT doesn't reliably follow the
+   resulting instruction, and Python's own field-append used to be
+   unconditional regardless. A structurally identical sibling
+   (`chat.py`'s SC2Q scheduling-phase question handling, which
+   unconditionally appends the full confirmation re-render) was found but
+   NOT fixed — no direct transcript evidence it fires, and the
+   "confirmation" field's own keywords ("confirm"/"corect") are far more
+   collision-prone with an unrelated GPT answer than a field noun like
+   "email" is, so applying the same mechanism there carries a real
+   false-positive-suppression risk this task's evidence doesn't justify
+   taking on. Filed as a Finding (BACKEND-STATE.md, Session 51).
+
+5. **Date-resolver overconfidence + weekday capitalization** (two
+   related but separate fixes, same investigation). `dateparser` treats
+   `+` (and other characters no legitimate date shape in this domain ever
+   contains: `* = < > ^ ~ _ | \`) as an ad-hoc day/month separator exactly
+   like `.` or `/` — reproduced directly against the installed package,
+   not assumed: `dateparser.parse("25+7", ...)` confidently returns 25
+   July. Fixed with a character-denylist check placed INSIDE
+   `resolve_day_outcome()` itself, deliberately not folded into
+   `_has_date_signal()` — that function also gates `chat.py`'s OUTER "is
+   this worth treating as a date attempt at all" check; an early version
+   that put the denylist there made `_has_date_signal("25+7")` return
+   False, which skipped the whole day-outcome short-circuit and produced a
+   generic re-ask instead of the required `DAY_NOT_UNDERSTOOD` — caught by
+   this session's own new test failing, not by inspection, fixed by moving
+   the check one layer in so the outer gate is untouched and only the
+   inner "should I trust what dateparser just told me" decision changes.
+   Capitalization: audited every `_day_phrase_from_state()`/
+   `_day_phrase_from_entry()` call site in `ai_service.py` and `chat.py`
+   (18 total) against its actual template position. 5 render a
+   sentence-initial `{day}` (2 in `build_day_outcome_message()`'s
+   `DAY_OUTCOME_CLOSED_WEEKDAY`/`DAY_OUTCOME_FULL` branches; 3 in
+   `chat.py` where `ASK_TIME_WITH_SLOTS` opens a new sentence right after
+   `DAY_CHANGED_ACK`'s or `TIME_REQUESTED_TAKEN`'s own closing
+   punctuation) and were rendering it lowercase — fixed to
+   `capitalize=True`. The other 13 sites are genuinely mid-sentence and
+   were already correct — left untouched.
+
+**Also decided, smaller.** Two new day-outcomes,
+`DAY_OUTCOME_BARE_DAY_NEEDS_MONTH` and `DAY_OUTCOME_MONTH_NEEDS_DAY` — a
+bare day number with no month, resolving into the past, is ambiguous about
+WHICH month (not a deliberate past reference — an explicit "12 iulie"
+still gets the existing `DAY_IN_THE_PAST` wording, since the customer WAS
+explicit); a bare month name is an incomplete date, not a request beyond
+the booking window. `INVALID_EMAIL`'s own RO text was informal since
+T0.6c — corrected directly (it was already routed through
+`app/messages.py`; there was no second hardcoded site, contrary to what
+the defect report guessed might be the case). Two greeting sources fixed:
+`ai_service.py`'s hardcoded RO fallback (T0.9's Finding) and 4 client
+config greeting fields (`demo_professional_ro`'s `greeting_template`,
+`demo_starter`, `demo_starter_ro`, `dobre_starter`'s `welcome_message`).
+
+**Why.** Each mechanism reuses or extends something the codebase already
+does elsewhere (the SUFFIX keyword check, the `_rejected_time`
+unstripped-save technique, the collecting/scheduling branch's existing
+anti-invention sentence) rather than inventing a new pattern per defect —
+consistent with T0.10's own established style of small, deterministic,
+auditable Python for classification and short-circuit decisions, and with
+this task's own constraint against restructuring `chat.py`. The fuzzy-
+matching coverage rule and the date-resolver layering (denylist inside
+`resolve_day_outcome()`, not `_has_date_signal()`) were both found by a
+regression breaking, not designed correctly the first time — recorded
+here so a future session doesn't reintroduce either mistake while
+"simplifying."
+
+**Rejected.** For Defect 9: applying `gpt_reply_already_asks_field()` to
+the SC2Q sibling site too — rejected for now, no transcript evidence and a
+real false-positive-suppression risk from the "confirmation" keyword set's
+generic words; revisit if evidence surfaces. For Defect 8: including
+"schimb"/"altul" in the email-change-intent word list — rejected, both
+already belong to `_is_abort()`'s own phrase list and a message containing
+either is intercepted by that check first regardless of what this task
+did downstream; including them anyway would have been dead code. For
+Defect 6: folding the punctuation denylist into `_has_date_signal()` —
+tried first, reverted after it broke the outer gate (see "Decided" above).
+
+**Consequence.** `TestD5ZeroGptCallsPreserved` re-verified passing, then
+traced by hand against every change in this task — none of its 8 turns
+newly escalates or newly short-circuits differently (see BACKEND-STATE.md,
+Session 51, for the full per-turn trace). The weekday-capitalization fix
+broke 6 pre-existing pinned tests that had encoded the old, lowercase
+behavior as correct (`test_s5`, `test_s11`, `test_s12`, `test_s15`, and 2
+assertions in `test_t06d_day_outcomes_and_wording.py`) — all updated with
+a comment explaining why, per BACKEND.md §4/D6, not weakened or deleted.
+
+**Revisit if.** A future task builds real availability-answering for the
+idle phase (needs `available_days` actually rendered into that prompt, not
+just an anti-invention sentence — see Finding (a) above). A future
+transcript shows the SC2Q confirmation-duplication shape actually
+happening — apply the same `gpt_reply_already_asks_field()` mechanism
+there, scoped to a "confirmation" field or a narrower signal than the
+current keyword table. Someone locates the real, unredacted transcript
+this task's own "THE TRANSCRIPT" section was supposed to contain (left as
+its unfilled placeholder this session) — the reconstructed replay test
+(`test_manual1_reconstructed_transcript_e2e.py`) should be replaced with a
+genuine verbatim one at that point.
+
+---
+
 ## Template
 
 ```

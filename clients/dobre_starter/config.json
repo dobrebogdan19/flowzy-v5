@@ -15,7 +15,7 @@
     "widget_config": {
         "primary_color": "#C94B6D",
         "bot_avatar": "🤖",
-        "welcome_message": "Salut! 👋 Sunt FlowzyBot. Cum te pot ajuta să afli mai multe despre FlowzyAI?",
+        "welcome_message": "Bună ziua! 👋 Sunt FlowzyBot. Cum vă pot ajuta să aflați mai multe despre FlowzyAI?",
         "placeholder": "Scrie un mesaj...",
         "position": "right"
     }
