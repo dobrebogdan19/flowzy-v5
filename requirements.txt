@@ -28,6 +28,9 @@ pydantic>=2.5.0
 pydantic-settings>=2.1.0
 python-dotenv>=1.0.0
 
+# Security
+cryptography>=42.0.0      # T8 (D50): Fernet encryption for credentials at rest
+
 # Timezone
 pytz>=2024.1
 tzdata>=2024.1             # For Windows

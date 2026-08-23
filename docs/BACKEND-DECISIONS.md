@@ -2730,6 +2730,570 @@ as a Finding.
 
 ---
 
+## D49 — T6.5: `get_busy_slots()` returns `None` (not `[]`) when availability can't be determined; propagated through the whole read chain; a booking cannot be created into an unverified slot
+
+**Decided.** `CalendarService.get_busy_slots()` now returns
+`Optional[List[tuple]]`: `None` when availability could not be determined
+at all (no valid token — `self.service` unset — or the read itself raised
+`HttpError`/`RefreshError`/`TransportError`/`TimeoutError`/anything else),
+`[]` only for a genuine, successful result of zero busy events. This
+propagates: `get_available_slots()` returns `None` when `get_busy_slots()`
+does (unchanged at `[]` for a closed/non-working day — a schedule fact,
+not a calendar read, so it stays a determined empty result);
+`get_next_available_days()` aborts its whole multi-day scan and returns
+`None` the instant any date in the window comes back `None`, rather than
+returning a partial list that looks complete; `is_slot_available()` returns
+`Optional[bool]`, `None` meaning "cannot verify" — never coerced to `True`
+or `False`.
+
+Two customer-facing call sites act on `None`, chosen so the message renders
+inside the normal conversational flow rather than as a dead end: (1)
+`chat.py`'s day/time-ask fetch (both existing fetch sites) short-circuits
+to the new `CALENDAR_CANNOT_VERIFY` message the moment the fetch returns
+`None` AND `phase == "collecting"` AND `booking_state["awaiting_field"]` is
+`"day"` or `"time"` — gated specifically to `"collecting"`, not
+`"scheduling"`, so a stale `awaiting_field` value left over from before the
+scheduling phase never intercepts the "da" confirmation turn (that turn
+goes through call site 2 instead, deliberately, so the two guards stay
+separable and independently testable). Earlier fields (service/name/email)
+never consult calendar data and are unaffected — verified by reading
+`ASK_SERVICE`/`ASK_NAME`/`ASK_DAY_WITH_SCHEDULE`'s own render paths,
+none of which touch `available_days`. (2)
+`AppointmentService.create_appointment()`'s booking-time `is_slot_available()`
+check refuses to create the appointment row when the result is `None`
+(previously: fell through to the `not is_available` branch's sibling code
+path and always proceeded, since the old contract made "couldn't check"
+and "confirmed free" identical), returns the same `CALENDAR_CANNOT_VERIFY`
+message to the customer, and notifies the owner via a new
+`_notify_owner_calendar_unavailable()` helper — built directly from
+`appointment_data`, not from an `Appointment` row, since none is created in
+this path (T6/D46's `calendar_sync_failed_at` marker assumes a row that
+this scenario deliberately never writes).
+
+**Why the `None`-vs-`[]` shape, specifically.** The task named this shape
+as "the obvious one" and asked for the alternative to be read out before
+choosing it — done: the alternative would have been a second return value
+(e.g. a `(slots, ok)` tuple, or a dedicated `AvailabilityResult` type) or a
+raised exception. A tuple/dataclass return would touch every call site's
+unpacking regardless of which layer changed, for the same information a
+sentinel already carries for free in a codebase where `[]` and a populated
+list are otherwise interchangeable truthy/falsy checks throughout (`if not
+booking_state.get("day")`-style checks are the dominant idiom here — see
+D19/D20/D38's own text). Raising an exception was rejected because
+`get_busy_slots()`/`get_available_slots()`/`get_next_available_days()`
+already have an established, tested "we swallow calendar failures and
+return an empty-shaped value, never raise" contract (D46) that
+`chat.py`/`appointment_service.py` are written against and tested against
+(`test_t6_3_availability_fetch_logging.py`'s own timeout test asserts
+exactly this - "falls back to `[]`... behaviour unchanged"); `None` keeps
+that contract's shape (never raises) while finally giving it a second,
+distinguishable value. `is_slot_available()` becoming `Optional[bool]`
+rather than raising for the same reason - its one production caller
+(`appointment_service.py:117`) already wraps the call in a
+try/except that re-raises real bugs unchanged; making "can't verify" a
+third exception type would conflate a legitimate business outcome with the
+"genuinely unexpected local bug" class that except block exists for.
+
+**What each caller does with it, concretely** (read directly, not assumed,
+per the task's explicit instruction): `get_busy_slots()` has no caller
+outside `calendar_service.py` itself. `get_available_slots()` likewise has
+no caller outside `calendar_service.py` (`get_next_available_days()` and
+`is_slot_available()` are its only two callers). `get_next_available_days()`
+has exactly two production callers, both in `chat.py`, both already wrapped
+in `asyncio.wait_for(timeout=8.0)` inside a `try/except` that already
+existed for the timeout case — that except block is untouched (still logs
+and falls back to `[]`; a `None` return from the awaited call is not an
+exception, so it never reaches that except at all, it's handled by the new
+`if available_days is None:` check placed right after the `await`).
+`is_slot_available()` has exactly one production caller,
+`appointment_service.py:117`, inside a try/except that only ever fires for
+a genuinely unexpected local bug (D46's own comment there, still accurate)
+- `None` is a normal return value, not an exception, so it's handled by a
+new `if is_available is None:` check placed after that try/except, not
+inside it.
+
+**Why this message is distinct from "no slots", and what breaks if merged.**
+`ASK_TIME_NO_SLOTS`/`DAY_REQUESTED_FULL` mean "the calendar was
+successfully read and is genuinely full" - the correct response is to
+offer the next real opening or ask for a different day, because the
+business truly has no room. `CALENDAR_CANNOT_VERIFY` means "nothing was
+read at all" - offering alternatives here would be inventing them, since
+there is no data to offer them from. Merging the two would produce one of
+two wrong behaviours depending on which side won: either a dead-token
+business reads to every customer as permanently, suspiciously fully
+booked (silently making the business look closed for as long as the token
+stays dead, with no distinguishing signal for Dobre to notice from logs
+alone - `test_t6_3`'s own logging distinction exists for exactly this),
+or - the actively dangerous direction, and the whole reason T6.5 exists -
+a calendar failure reads as "no slots exist to conflict with", making
+every hour look free and letting the bot confirm bookings nobody checked.
+`test_genuinely_no_slots_stays_distinct_from_unavailable`
+(`tests/harness/test_t6_5_...py`) hits the identical call site (the time
+ask, right after a day pick) with a real empty-slots day versus a `None`
+result, and asserts the two render different text - the one assertion that
+proves the merge didn't happen.
+
+**The booking-time guard.** Before T6.5, `create_appointment()` called
+`is_slot_available()`, got `True` back from a dead-token `CalendarService`
+(the exact defect being closed), and proceeded to create a `CONFIRMED`
+row - the double-booking risk Dobre's decision exists to prevent (two
+customers told "you're booked" for the same slot, discovered only when
+both show up). Now a `None` result refuses the booking outright: no row is
+created, the customer is told to call, and the owner is emailed directly
+(unlike T6's mark-and-notify path, there is no `Appointment` row at this
+point to set `calendar_sync_failed_at` on, so `_notify_owner_calendar_unavailable()`
+is a parallel, appointment_data-driven alert down the same
+`EmailService.send_owner_alert()` seam D45/D46 established). This is
+deliberately NOT the same outcome as T6's own mark-and-notify path, even
+though both ultimately reach for the same owner-alert mechanism: T6's path
+fires *after* availability was already confirmed clean and only the
+calendar *write* failed (safe to keep the row - the slot really was free
+at the moment of booking), while T6.5's path fires when availability was
+never confirmed at all (unsafe to keep a row - the slot's status is
+unknown).
+
+**Rejected.** A `(slots, ok)` tuple or dedicated result type instead of a
+`None` sentinel - see "Why the shape" above. Raising an exception from
+`get_busy_slots()`/`get_available_slots()`/`get_next_available_days()` -
+would break D46's own established "these never raise" contract and its
+existing test pin. Creating the appointment row anyway and marking
+`calendar_sync_failed_at` (reusing T6's exact path verbatim) - would create
+a `CONFIRMED` row into a slot nobody verified, which is the precise
+scenario Dobre's decision exists to prevent; T6's marker is for a
+different, safer situation (see above). Propagating the specific failure
+category (revoked_token/timeout/server_error) into the booking-time owner
+email - would need new plumbing through `is_slot_available()`'s single
+boolean-or-`None` return across three function layers for one email's
+wording; deferred, see "Revisit if".
+
+**Consequence.** Three pre-existing `test_services.py` unit tests
+(`TestCalendarSlotDuration::test_default_60_min_slots`/`test_30_min_slots`/
+`test_45_min_slots`) set `svc.service = None` purely to get a clean, empty
+busy list for unrelated slot-duration-arithmetic assertions - exploiting
+the exact collapse this decision closes. Fixed in place (assertions
+unchanged) to stub `get_busy_slots()` directly instead, matching a sibling
+test in the same class that already did this
+(`test_busy_range_blocks_overlapping_slots`). Separately,
+`tests/test_t07_defects.py::TestD5ZeroGptCallsPreserved` asserted
+`appointment_created is True` after a full clean booking - its own
+`_fake_calendar()` helper (defined at the top of that file) only ever
+patches `app.routers.chat.get_calendar_service`, never
+`app.services.appointment_service`'s own import, so the booking-time check
+has always run against a real, credential-less `CalendarService`. Before
+T6.5 that returned `True` (the defect), so the booking silently succeeded
+and got marked/notified by T6's path - Session 43's own log entry named
+this "a silent side effect... harmless" at the time. T6.5 is exactly what
+makes it no longer harmless, so the assertion was updated (not weakened)
+to the new, correct outcome (`appointment_created is False`, the new
+message, `phase` stays `"scheduling"`); D5's actual proof - zero GPT calls
+across the whole flow, including this turn - is unaffected, since
+`AIService.chat` stays monkeypatched to raise for the entire test and
+still never fires.
+
+A separate, unrelated pre-existing test
+(`test_s12_closed_sunday_shows_real_next_open_day`) started failing this
+session purely because real wall-clock time crossed the date its hardcoded
+fixture assumed - confirmed NOT caused by this decision (identical failure
+against unmodified `HEAD`). Not fixed here; filed as a Finding in
+`docs/BACKEND-STATE.md`. `pytest -q`'s floor is therefore two named
+failures as of this session (`test_rate_limit_headers`, unchanged since
+D17, plus this new one), not one - noted here so a future session doesn't
+mistake the second one for a T6.5 regression.
+
+**Revisit if.** A future task wants the booking-time owner email to name
+*why* availability couldn't be verified (revoked token vs. timeout vs.
+server error) rather than a generic "the connection isn't working" line -
+requires threading the category out of `get_busy_slots()`'s internal
+`categorize_calendar_failure()` call, through `get_available_slots()` and
+`is_slot_available()`, as a second return value or alongside the `None`
+sentinel some other way. Also revisit if `get_next_available_days()`'s
+"abort on first `None`" behaviour ever needs to become "skip just that one
+date and keep scanning" - rejected here because `self.service` is fixed
+for the object's whole lifetime, so a real dead token fails identically on
+every date and a partial scan would just be slower for the same outcome,
+but a future failure mode where individual dates fail independently (not
+modeled today) would need this reconsidered.
+
+---
+
+## D50 — T8: credentials encrypted at rest with Fernet, key from one function, decryption failure never returns a working credential
+
+**Decided — the key.** `CREDENTIAL_ENCRYPTION_KEY` lives in an environment
+variable on Railway, alongside `DATABASE_URL`. This is a deliberate,
+documented trade-off, not a claim of strong protection.
+
+**What it protects against:** a leaked database backup, an exposed dump,
+read-only DB access, a misconfigured Postgres, a stolen disk. **What it
+does not protect against:** full compromise of the runtime environment,
+where an attacker has both the database and the environment (the key is
+right there next to it). The most likely real leak for this app is a
+backup or a dump, not a full environment compromise, so this is worth
+doing — but it is not theatre, and must never be described as more than
+this, in the code, the docs, or anything Dobre could paraphrase into a DPA.
+
+The key's source is one function, `get_encryption_key()`
+(`app/utils/crypto.py`). Moving to a KMS later changes only that
+function's body — nothing about how encryption/decryption itself works.
+
+**Decided — library.** `cryptography`'s `Fernet` — authenticated symmetric
+encryption, no mode or IV decisions to get wrong. Not already a dependency
+(confirmed: not importable, not in `requirements.txt`, not pulled in
+transitively by `google-auth`); added (`cryptography>=42.0.0`), as the
+task itself named as acceptable.
+
+**Decided — storage shape.** Self-describing ciphertext, no new column, no
+schema change:
+- `google_token` (a `Text` column): an `enc:v1:` prefix marks ciphertext;
+  an unprefixed value is legacy plaintext (pre-migration), returned as-is.
+- `email_config` (a `JSON` column, stays declared `JSON`): the whole dict
+  is `json.dumps`'d then encrypted as one blob; an encrypted row's DB
+  value is therefore a JSON *string*, while a legacy, not-yet-migrated
+  row's value is still a JSON *object* (dict). The value's own Python type
+  (`str` vs. `dict`) on read is the marker — SQLAlchemy's `JSON` type
+  already round-trips that distinction on both dialects for free, so
+  neither the migration nor the `TypeDecorator` needs a separate flag
+  column or an `ALTER COLUMN TYPE`.
+
+**Decided — where encryption/decryption happens.** A SQLAlchemy
+`TypeDecorator` per shape (`EncryptedText`, `EncryptedJSON`,
+`app/utils/crypto.py`), applied directly on the two `Column(...)`
+declarations in `client.py`. This is the layer that makes both halves of
+the task's own requirement true at once: a future *write* cannot
+accidentally store plaintext (every ORM write through any session goes
+through `process_bind_param`, with no opt-out), and a future *read* cannot
+accidentally bypass decryption (every ORM read goes through
+`process_result_value`). A service-layer wrapper or explicit per-call-site
+encryption were rejected — either only protects the call sites that
+remember to use it; a future consumer (an admin script, a new service, a
+test fixture) reading or writing `client.google_token` directly would
+either get raw ciphertext (safe but broken) or, worse, silently write
+plaintext (the actual danger this task exists to close). The column-level
+type decorator makes that structurally impossible rather than a matter of
+discipline.
+
+**Decided — decryption failure.** Never returned as a working credential,
+and never raises at the ORM boundary. The second half matters as much as
+the first: SQLAlchemy processes every mapped column eagerly when a
+`Client` row loads (`select(Client)` hydrates all columns before returning
+the object), so a `TypeDecorator` that raises on a bad decrypt would crash
+*any* read of that row — listing clients, an incoming chat message for
+that `client_id`, a GDPR export — not just the calendar/email code paths
+that actually care, over one damaged column. Traced directly through
+SQLAlchemy's row-hydration path before choosing not to do this, not
+assumed. Instead each `TypeDecorator` catches its own `DecryptionError`,
+logs `ERROR` (never the key, never plaintext), and returns a
+distinguishable sentinel — `DECRYPTION_FAILED` (a string no legitimate
+token/pickle bytes could ever equal) for `EncryptedText`,
+`{"_encryption_error": True}` for `EncryptedJSON` — rather than collapsing
+into `None`/`{}` indistinguishably from "never configured".
+
+**What each caller does with that sentinel, concretely:**
+- **Calendar** needed no new code path. `CalendarService._authenticate()`
+  already has a nested try/except around parsing `self.client.google_token`
+  (JSON-credentials parse, falling back to pickle) that catches *any*
+  garbage value and falls through to "no valid credentials" — traced by
+  hand that a `DECRYPTION_FAILED` string flowing through this cascade
+  lands in exactly that branch, `self.service` stays unset, and T6.5's
+  existing `None`-propagation (D49) already renders `CALENDAR_CANNOT_VERIFY`
+  to the customer and alerts the owner at booking time. One explicit early
+  check was still added (`if self.client.google_token ==
+  DECRYPTION_FAILED:`) purely so the log line says *why* directly, instead
+  of via two extra caught exceptions with a generic message.
+- **Email did need new code** — this is Dobre's Correction 1, and the
+  reasoning is worth restating: a client whose email credential just broke
+  is not the same situation as a client who never configured one. Their
+  confirmation emails silently stop arriving either way, but only the
+  first case is *new* and actionable — T6 already established the pattern
+  for exactly this class of problem (keep going, mark it, tell the owner),
+  and there was no reason to invent a different shape for email.
+  `EmailService.__init__` now sets `self.credentials_corrupted` from the
+  JSON sentinel (kept distinct from `self.enabled`, which still reflects
+  whether *any* usable credential — the client's own or a system-level
+  fallback — exists); `send_confirmation()` refuses outright when
+  corrupted, **deliberately not** falling back to a system-level SMTP
+  account for a customer-facing send even when `self.enabled` ends up
+  `True` via that fallback — a customer confirmation silently going out
+  from a different account than the one the client configured is a bigger,
+  undiscussed change than this task asked for, so the booking still
+  succeeds and this one channel just doesn't fire, the same shape as
+  calendar's "cannot verify".
+  `AppointmentService.create_appointment()`'s email block checks the flag
+  and calls a new `_notify_owner_email_credentials_corrupted()` instead of
+  `send_confirmation()` — reusing `send_owner_alert()` (T5/D45's seam),
+  **not a parallel channel**, per the task's explicit instruction.
+  The trap the task named directly: the credential needed to send *this*
+  alert may be the same corrupted one. Traced, not assumed:
+  `EmailService.__init__` already falls back to system-level
+  `SMTP_USER`/`SMTP_PASS` (`app/config.py`'s `Settings`) whenever the
+  per-client config is empty — which a corrupted `email_config` collapses
+  to internally — so `send_owner_alert()` (same `EmailService` instance)
+  still reaches the owner *if* a system-level SMTP account happens to be
+  configured. Today's production `.env` has none set
+  (`docs/BACKEND-FACTS.md` §7), so this fallback is currently inert, but
+  where it isn't, `_notify_owner_email_credentials_corrupted()` checks
+  `email_svc.enabled` **before** calling `send_owner_alert()` and logs a
+  distinct `ERROR` instead when it's `False` — calling
+  `send_owner_alert()` anyway and trusting its return value would be
+  wrong, because with no real SMTP configured that call takes the
+  `[MOCK]` path and returns `True`, which would silently look like the
+  alert worked when nothing was sent. A twin
+  `_notify_owner_calendar_credentials_corrupted()` exists for the same
+  reason on the calendar side, used only by the startup check below (a
+  live booking's own calendar-unavailable path already has one, T6.5).
+
+**Decided — the startup key check has a bounded failure rule (Correction
+2).** `CREDENTIAL_ENCRYPTION_KEY`'s *format* is validated at `Settings`
+construction (`app/config.py`, same `field_validator` pattern as
+`OPENAI_API_KEY`) — missing or malformed, the app never boots, before any
+request or DB touch. That cannot catch a well-formed but **wrong** key
+(rotated, rolled back, copy-pasted from a different environment) — the
+only way to catch that is to try it against real stored data, which is
+what `main.py::_verify_credential_encryption()` does, once, right after
+`init_db()`, before client sync.
+
+The rule, argued rather than defaulted, per the task's own instruction:
+every stored `google_token`/`email_config` is read through the normal ORM
+(so each one is already decrypted-or-sentinel'd). If **every** one that
+exists fails to decrypt, that is the key itself — abort startup outright,
+because a service that boots fine and then cannot read a single credential
+is worse than one that refuses to boot. If **only some** fail, the key is
+fine and specific rows are individually damaged (an interrupted write, bit
+rot, a manual DB edit) — refusing to boot over one bad row would take
+every *other* client offline for a problem that has nothing to do with
+them, so instead: log each one at `ERROR` and notify its owner (same
+mechanism a live booking's own corrupted-credential path already uses),
+then start normally. A fresh database with nothing encrypted yet is a
+no-op either way.
+
+**This is a decision, not the only defensible one, and the task asked for
+that to be said plainly.** At this app's current scale — a handful of
+client folders, not hundreds — "every credential failed" is a much weaker
+statistical signal than it would be at scale: one client with one bad row
+already *is* 100% of a 1-credential sample, which the abort branch would
+treat identically to a genuinely wrong key. Accepted anyway: the
+alternative (never aborting, always treating every failure as "some rows
+are damaged") can't distinguish a wrong key from mass corruption at all,
+which is the more dangerous blind spot of the two — a wrong key deployed
+by mistake would otherwise run for however long it takes someone to notice
+every calendar/email integration silently failing, one owner-alert at a
+time, instead of refusing to boot at deploy time. **Revisit if the client
+count grows enough that the sample-size caveat above stops being
+credible** — see "Revisit if" below.
+
+**Decided — the migration.** `012_encrypt_client_credentials`
+(`migrations/versions/20260823_0012_012_encrypt_client_credentials.py`) is
+a pure data rewrite — no `ALTER COLUMN`, no new column, both columns keep
+their existing declared SQL type. Idempotent by construction (checks the
+same self-describing marker the `TypeDecorator`s use before touching a
+row — an already-encrypted row is a no-op, not a double-encrypt). Refuses
+outright, before touching a single row, if the key isn't set:
+`get_encryption_key()` is called explicitly at the top of `upgrade()`, and
+merely *importing* `app.utils.crypto` already imports `app.config`, whose
+`Settings()` construction has already validated the key by the time any
+Alembic revision's `upgrade()` can run at all. `NULL`/empty values are
+left untouched (nothing to protect, and `encrypt_value()` passes them
+through unchanged). `downgrade()` reverses it (decrypts back to
+plaintext), for symmetry, not because it's expected to be used routinely.
+
+**Decided — key rotation, not built.** What it would concretely require:
+(1) a second, "previous" key alongside the current one, tried in order by
+`_get_fernet()`/`decrypt_value()` when the primary fails — `Fernet` has no
+native multi-key support, so this would be a small wrapper trying each key
+in turn; (2) a script (structurally identical to the migration above:
+read every row, decrypt with whichever key works, re-encrypt with the new
+one, write back) run once against the live database; (3) the old key kept
+available only for the duration of that script's run, then discarded.
+Nothing in this design blocks that: `get_encryption_key()` being the one
+function every encrypt/decrypt call goes through is exactly what a
+rotation script would extend, not fight.
+
+**Rejected.** Raising `DecryptionError` at the `TypeDecorator` boundary
+instead of returning a sentinel — would crash any read of an unrelated
+column on the same row, see "Decided — decryption failure" above. A
+`(slots, ok)`-style tuple return or a dedicated result type instead of a
+sentinel value — same reasoning D49 already used for `get_busy_slots()`'s
+`None`: a second, distinguishable value achieves the goal without touching
+every call site's unpacking. Falling back to a system-level SMTP account
+for a *customer-facing* confirmation when the client's own credential is
+corrupted — would silently change which account a patient's confirmation
+email appears to come from, a bigger and undiscussed change than "notify
+the owner". Deferred (asymmetric) column loading (SQLAlchemy `deferred()`)
+as a way to let decryption raise safely without touching unrelated
+columns — would require every `client.google_token`/`client.email_config`
+read site to become an explicit async attribute load
+(`AsyncAttrs`/`session.refresh()`), a much larger and riskier change for
+an async ORM than the sentinel approach, for a benefit (raising instead of
+sentinel-and-check) that isn't needed once the sentinel exists. Always
+aborting startup on any single decrypt failure — rejected per Correction
+2's own reasoning above. Never aborting — same place, opposite direction,
+rejected because it can't distinguish a wrong key from isolated row damage
+at all.
+
+**Revisit if.** The client count grows large enough (order of dozens, not
+the current handful) that "every credential failed" becomes a reliable
+signal on its own terms rather than one that a single unlucky client could
+trigger — at that point the bounded-failure threshold in
+`_verify_credential_encryption()` could tighten (e.g. requiring a minimum
+sample size before treating 100% failure as conclusive) without changing
+the underlying mechanism. Also revisit if Dobre signs a contract term that
+requires a managed KMS (a specific enterprise client's security
+questionnaire, a compliance certification) — `get_encryption_key()` is the
+one seam that changes; nothing about `EncryptedText`/`EncryptedJSON`
+themselves would need to.
+
+---
+
+## D51 — T8.5: GDPR export scoped to one customer, a session-splitting fix to make that scoping actually hold, and the dead-column Finding behind why it was possible
+
+**Decided — export scoping.** `GET /gdpr/data-export/{client_id}` (took no
+customer identifier, returned every appointment for the whole tenant) is
+now `GET /gdpr/data-export/{client_id}/{email}`, matching
+`DELETE /gdpr/delete-customer/{client_id}/{email}`'s own shape exactly.
+Returns `AppointmentService.get_customer_appointments(client_id, email)`
+(same `(client_id, customer_email)` filter `delete_customer_data()`
+already used — a new read-only counterpart, not new matching logic) plus a
+new `"chat_sessions"` key from `SessionService.get_customer_sessions()`.
+
+**Why export must cover exactly what erasure covers, structurally, not by
+convention.** T8's own GDPR audit found the asymmetry: erasure removes
+appointments *and* chat sessions, scoped by email; export returned every
+customer's appointments for the tenant and no session data at all — a
+compliance access request answered with someone else's data is a breach,
+and an export that covers less than erasure means the two disagree about
+what "this person's data" is. `SessionService.get_customer_sessions()` and
+`SessionService.delete_customer_sessions()` now both call one private
+method, `_find_customer_sessions()` — the scan (client's sessions, then a
+case-insensitive substring check for the email across each session's
+joined message content) lives in exactly one place. Two copies of the same
+scan could drift the moment either one is touched without the other in
+mind; one method called twice cannot.
+
+**Decided — no production caller broke.** Grepped the whole repo
+(`app/`, `static/`, `scripts/`, tests, docs) for `data-export` before
+changing the signature — no script or `static/widget.js` call exists, only
+test files and this project's own docs reference the URL. Five existing
+tests hit the old one-segment URL and needed updating (not weakening — the
+old shape *was* the defect): `tests/test_api.py`'s three
+`TestGDPREndpoints` export tests, `tests/test_production_ready.py`'s two
+`test_gdpr_no_auth`/`test_gdpr_wrong_key`, and
+`tests/harness/test_t45_2_client_id_shape_validation.py`'s NUL-byte export
+test — all updated to the two-segment URL (a placeholder email where the
+test's own point is auth/shape, not data). One test rewritten more
+substantially: `tests/harness/test_t4_3_..._gdpr_erasure.py`'s
+`test_data_export_scoped_to_one_tenant_does_not_include_the_others_row`
+asserted the tenant-wide shape directly — updated to the new URL and
+extended to prove the same colliding-email tenant-isolation property for
+the new `chat_sessions` key too, reusing the erasure test's own fixture
+shape (not a new mechanism).
+
+**Decided — auth unchanged, re-argued.** `Depends(verify_admin_key)` +
+`Depends(validate_client_id_shape)`, re-verified against `app/auth.py`
+directly (not carried over from T4/T4.5 without checking) — still
+accurate. Judged still correct, if anything more clearly correct now: the
+endpoint returns one identifiable person's full record (name, email,
+conversation content), the same sensitivity class `delete-customer` is
+also gated at admin-only for. Not widened to `verify_client_key` (D1) —
+that credential's whole design purpose is appointment reads for a
+business's own dashboard use, and using it here would let a lower-trust
+key pull a customer's full personal record than the paired erasure
+endpoint requires.
+
+**Decided — the session-splitting fix (the part that makes the scoping
+actually hold).** Without this, scoping export by email alone would still
+be wrong in one case: T3e.5's repeat-booking path ("mai vreau una",
+D41) resets `booking_state` on a completed booking but keeps the same
+`session_id`, so if the *next* booking in that same browser conversation
+uses a *different* customer's email, one `ChatSession` row ends up
+containing both people's typed content. `_find_customer_sessions()`'s scan
+would then return/delete that whole row for either email — export for
+customer B would include what customer A typed, and erasure requested by
+B would delete A's data. Fixed at `app/routers/chat.py`'s `phase == "done"`
++ `is_booking_intent()` site (the same one T3e.5/D41 already touches, not
+a new mechanism): on the repeat-booking trigger, `session_id`/`history`
+are reassigned via `session_svc.get_or_create(client_id, None)` — the same
+"unknown/expired session_id" path `get_or_create()` already takes, not a
+new one. Because `session_id` is a single local variable every one of
+`chat.py`'s ~30 dispersed `save_messages()`/`ChatResponse()` call sites
+already references by name, reassigning it once at this one point is
+enough — none of those call sites changed.
+
+**Decided — split unconditionally, not only when the new email turns out
+to differ.** The precise trigger ("only split if the next booking's email
+is actually different") is not implementable at this decision point
+without either knowing the future or restructuring: the new booking's
+email is not known yet here — it hasn't been collected this turn (`"mai
+vreau una"` carries no email) — so "split only if different" would mean
+deciding *after* the email is collected, by which point one or more turns
+("mai vreau una", possibly a service/name turn too) have already been
+saved under the *old* session_id via `save_messages()` at whichever of the
+dispersed return sites handled them. Correcting that after the fact would
+mean re-keying already-saved messages from inside one of those sites — the
+kind of restructuring T1.5 gates, for a task that explicitly said not to
+touch `chat.py`'s structure. Splitting unconditionally is a strict
+superset of the safety property (a session can never end up holding two
+customers' data, whether or not the split turns out to have been
+"necessary" for a given repeat booking) and requires no new state to
+survive the `DEFAULT_BOOKING_STATE` reset. Its only cost: a same-person
+repeat booking (S26) now spans two `ChatSession` rows instead of one — S26
+re-run and re-verified to still pass unchanged (nothing in it, or anywhere
+else in this codebase, depends on cross-booking session continuity;
+`booking_state` is reset to defaults on every repeat booking regardless,
+same-person or not, and GPT is never called for a clean flow either way,
+D5).
+
+**What each caller does with the split, verified, not assumed:**
+`tests/harness/test_t85_session_split_on_different_customer_repeat_booking.py`
+drives a real two-customer conversation over HTTP and asserts, directly:
+the second booking's `session_id` differs from the first's; the two
+`ChatSession` rows' content does not cross-contain the other customer's
+email; a `GET /gdpr/data-export/.../{second_email}` afterward contains
+neither the first customer's email nor name anywhere in its
+`chat_sessions`; and `test_s26_repeat_booking.py` (same-customer repeat
+booking) still passes unchanged.
+
+**Decided — the dead column, filed correctly, not fixed.**
+`ChatSession.customer_email` (`app/models/session.py`) is a real, indexed
+column whose comment claimed it was "populated on booking for GDPR
+erasure" — grepped every write site in the codebase; nothing writes it,
+ever. `tag_session_email()` only appends to the JSON `messages` list. This
+is the underlying reason `_find_customer_sessions()` has to scan message
+content as a substring match instead of doing an indexed
+`WHERE customer_email = ?` lookup, which is in turn the reason a session
+*can* structurally hold ambiguous/multi-customer content in the first
+place (a scan has no natural single key to split on; an exact column
+would). Comment corrected in place to say plainly that the column is
+unpopulated — not deleted (per Dobre's explicit instruction), so the next
+person doesn't have to rediscover this by grepping the way this session
+did. Filed as a Finding (`docs/BACKEND-STATE.md`), with what using it
+properly would require: write it alongside `tag_session_email()`'s
+existing write, backfill a migration for existing rows, then switch
+`_find_customer_sessions()`'s query from a Python scan to a real
+`WHERE client_id = ? AND customer_email = ?`. Not built here — bigger than
+T8.5's own scope (scoping export to match erasure), and changes matching
+semantics (exact vs. substring) in a way that deserves its own look at
+whether anything currently relies on the substring match's looseness.
+
+**Rejected.** Keeping export's old client-wide shape and only adding a
+`chat_sessions` key — would still be a data breach in response to a
+compliance request, the more serious of the two problems T8's audit found.
+Widening the export endpoint's auth to `verify_client_key` — see "Decided
+— auth unchanged" above. Fixing the dead column in this task — correct
+diagnosis, wrong scope; it would touch the write path, need a backfill
+migration, and change matching semantics, none of which T8.5 was asked to
+do. Splitting the session only when the new email is confirmed different —
+see "Decided — split unconditionally" above; not implementable here
+without restructuring `chat.py`.
+
+**Revisit if.** `ChatSession.customer_email` is ever actually populated (a
+future task) — `_find_customer_sessions()` should switch to an exact query
+at the same time, and the session-splitting fix here could then key off an
+exact prior-booking email instead of splitting unconditionally, if the
+same-person-repeat-booking session-continuity cost above ever turns out to
+matter for something (e.g. T7.6's frequent-questions report wanting one
+row per visit rather than one row per booking).
+
+---
+
 ## Template
 
 ```

@@ -16,6 +16,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 from app.models import Client, Appointment
 from app.config import get_settings
 from app.utils.logger import get_logger
+from app.utils.crypto import CORRUPTED_JSON_MARKER
 
 logger = get_logger(__name__)
 settings = get_settings()
@@ -35,17 +36,41 @@ class EmailService:
         self.phone = contact.get("phone", "")
         self.address = contact.get("address", "")
 
-        email_config = client.email_config or {}
+        raw_email_config = client.email_config or {}
+        # T8 (D50): a corrupted (undecryptable) email_config comes back from
+        # the EncryptedJSON column as {"_encryption_error": True}, not the
+        # client's real config - never treat it as valid credentials. Kept
+        # as its own flag (not collapsed into "not configured") so a caller
+        # that needs to react differently to the two states can
+        # (AppointmentService.create_appointment() does - see D50).
+        self.credentials_corrupted = bool(raw_email_config.get(CORRUPTED_JSON_MARKER))
+        email_config = {} if self.credentials_corrupted else raw_email_config
+
         self.host = email_config.get("smtp_host") or settings.SMTP_HOST
         self.port = int(email_config.get("smtp_port") or settings.SMTP_PORT)
         self.user = email_config.get("smtp_user") or settings.SMTP_USER
         self.password = email_config.get("smtp_pass") or settings.SMTP_PASS
         self.from_email = email_config.get("from_email") or self.user
-        
+
         self.template = client.email_template or {}
         self.enabled = bool(self.user and self.password)
-        
-        if not self.enabled:
+
+        if self.credentials_corrupted:
+            # T8 (D50): distinct from "not configured" - ERROR, not
+            # WARNING, and a different message, so this is never mistaken
+            # for a client who simply never set up email. `self.enabled`
+            # above may still be True here if a system-level SMTP_USER/
+            # SMTP_PASS fallback is configured (settings.SMTP_*) - that's
+            # enough to let send_owner_alert() reach the owner even though
+            # the client's own credential is unusable, which is exactly
+            # what it's used for (see AppointmentService's
+            # _notify_owner_email_credentials_corrupted()).
+            logger.error(
+                f"❌ [{self.client_id}] SMTP credentials could not be decrypted "
+                f"(wrong key or corrupted data) - client's own email is "
+                f"disabled for this instance."
+            )
+        elif not self.enabled:
             logger.warning(
                 f"⚠️ [{self.client_id}] Email not configured"
             )
@@ -117,6 +142,17 @@ Vă așteptăm!
         if not is_valid_email(to):
             # T7.1 (D48): customer email - DEBUG only.
             logger.debug(f"[{self.client_id}] Invalid email format: {to}")
+            return False
+
+        if self.credentials_corrupted:
+            # T8 (D50): deliberately do NOT fall back to a system-level
+            # SMTP account for a CUSTOMER-facing send, even if self.enabled
+            # ended up True via that fallback (see __init__) - a customer
+            # confirmation silently going out from a different account than
+            # the one the client configured is a bigger, undiscussed change
+            # than this task asked for. Treated like calendar's "cannot
+            # verify": the booking still succeeds, this one channel doesn't.
+            logger.error(f"❌ [{self.client_id}] Confirmation email skipped - SMTP credentials corrupted")
             return False
 
         if not self.enabled:

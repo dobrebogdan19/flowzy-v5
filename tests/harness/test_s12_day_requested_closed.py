@@ -26,8 +26,15 @@ MONDAY = {
 
 @pytest.mark.api
 async def test_s12_closed_sunday_shows_real_next_open_day(
-    client, db_session, sample_client, calendar_fake, openai_fake, sent_emails
+    client, db_session, sample_client, calendar_fake, openai_fake, sent_emails, freeze_today
 ):
+    # Finding (Session 46/T6.5, BACKEND-STATE.md): this test used to rely on
+    # the real wall clock to make "duminică" resolve to the hardcoded
+    # 2026-08-23 below - true only while "today" was still before that date.
+    # Frozen to the Monday one week prior so "duminică" (next Sunday,
+    # future-preferring) always resolves to 2026-08-23 regardless of when
+    # this test actually runs. Same mechanism as T3d.5 (D38).
+    freeze_today(date(2026, 8, 17))
     sample_client.service_durations = {"Tuns bărbați": 30}
     await db_session.commit()
     assert sample_client.schedule["sunday"] is None, "fixture must model a real closed day"

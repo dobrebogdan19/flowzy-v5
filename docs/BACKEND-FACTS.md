@@ -56,8 +56,8 @@ against it.
 | Field | Where | Encrypted | Retention |
 |-------|-------|-----------|-----------|
 | Contact details | `Client` | no | account lifetime |
-| SMTP credentials | `Client` | **no** — code comment falsely claims yes | account lifetime |
-| Google OAuth token | `Client.google_token` | **no** — same false claim | account lifetime |
+| SMTP credentials | `Client.email_config` | **yes (T8, D50)** — Fernet, transparent at the column level (`app/utils/crypto.py`) | account lifetime |
+| Google OAuth token | `Client.google_token` | **yes (T8, D50)** — same mechanism | account lifetime |
 | Per-tenant config + knowledge base | `clients/{id}/` and DB | no | account lifetime |
 
 ### End customer (controller: the business)
@@ -222,3 +222,104 @@ production** — not just one. Starter enforces 500 against a sold 2000;
 Professional enforces 2000 against a sold 5000. Both are slated to be
 corrected at the paid-plan migration.
 - [ ] Real support address (currently `contact@DOMAIN_TBD`)
+
+---
+
+## 8. GDPR technical control audit (T8, 2026-08-23)
+
+Read-only inventory of what exists today, with file:line evidence — not a
+statement of what should exist. Nothing in this section was changed by this
+task beyond the encryption work itself (§3's two rows above); everything
+else here is exactly as found.
+
+**Personal data stored, by table/column.**
+
+| Data | Table.column | Notes |
+|---|---|---|
+| Customer name | `appointments.customer_name` | `app/models/appointment.py` |
+| Customer email | `appointments.customer_email`, `chat_sessions.customer_email` | the `chat_sessions` copy is written by `AppointmentService.create_appointment()`'s `SessionService.tag_session_email()` call (`app/services/appointment_service.py:214-220`), specifically so GDPR erasure can find the session — see Erasure below |
+| Customer phone | `appointments.customer_phone` | column exists, never populated (D4) |
+| Service, date, time | `appointments.service`/`appointment_date`/`appointment_time` | |
+| Full conversation content (whatever the customer typed) | `chat_sessions.messages` (JSON) | sent to OpenAI in full on every turn — see Sub-processors below |
+| IP address | rate-limit middleware only, in-memory | `app/middleware.py` — not persisted to any table |
+
+**Retention.** 24 months from `appointment_date` for `appointments` (D47), 30
+days from `created_at` for `chat_sessions` (D13), both enforced by T7's
+hourly cleanup job (verified still wired — `main.py`'s startup task; no
+change this session). Not re-verified line-by-line this session beyond
+confirming T8 touched no retention code; see D47 for the original proof.
+
+**Erasure — `DELETE /gdpr/delete-customer/{client_id}/{email}`**
+(`main.py:474-515`, `Depends(verify_admin_key)`). Deletes every
+`Appointment` row and every `ChatSession` row matching `(client_id, email)`
+(`AppointmentService.delete_customer_data()`,
+`SessionService.delete_customer_sessions()`). This covers every table found
+to hold customer PII above — no gap found. Per-tenant scoped (proven
+directly by `tests/harness/test_t4_3_same_email_two_tenants_gdpr_erasure.py`,
+T4): the same email at a second, unrelated `client_id` survives untouched.
+
+**Export — `GET /gdpr/data-export/{client_id}/{email}`** (`main.py`,
+`Depends(verify_admin_key)`). **[RESOLVED 2026-08-23, T8.5, D51]** Both
+gaps T8's audit found are fixed. The route now takes `(client_id, email)`,
+matching `/gdpr/delete-customer/{client_id}/{email}`'s own shape exactly,
+and returns only that customer's data:
+`AppointmentService.get_customer_appointments()` (same
+`(client_id, customer_email)` filter `delete_customer_data()` already
+used) plus a new `"chat_sessions"` key
+(`SessionService.get_customer_sessions()`, sharing one lookup —
+`_find_customer_sessions()` — with `delete_customer_sessions()`, so the two
+endpoints structurally cannot disagree about what counts as "this
+customer's data"). See D51 for the full design, including a related fix
+T8.5 also made: a completed booking followed by a new one for a
+*different* email now starts a fresh `ChatSession` row
+(`app/routers/chat.py`'s `phase == "done"` handling), closing an exposure
+where one browser session's row could otherwise hold two different
+customers' content — which export/erasure's shared content-scan lookup
+would then return/delete together.
+
+**Access control.** Route-by-route, from `app/auth.py` and each router
+(re-verified directly this session, not carried over from T4/T4.5 without
+checking):
+| Route | Auth | Evidence |
+|---|---|---|
+| `POST /api/chat/{client_id}` | none (public, by design — the widget) | `app/routers/chat.py:90` |
+| `GET /api/widget-config/{client_id}` | none (public, by design) | `app/routers/clients.py:45` |
+| `GET /demo/{client_id}` | none (public, same data class as widget-config) | `main.py` — Finding from T4, unchanged |
+| `GET /api/appointments/{client_id}`, `/today`, `/upcoming` | `X-Client-Key` (or admin override) | `app/routers/appointments.py:31-89`, `Depends(verify_client_key)` |
+| `POST /api/appointments/{id}/cancel`, `/complete` | `X-Client-Key` (or admin override) | `app/routers/appointments.py:107-139` — this is `verify_client_key`, present; T4's Session 39 log note about these having "zero credential requirement" predates T4.5, which added it (see git log, "T4 + T4.5: ... cancel/complete auth") |
+| `GET /api/clients`, `/clients/{id}`, `/usage/{id}`, `/validate/{id}`, `POST /api/sync-clients` | `X-Admin-Key` | `app/routers/clients.py` |
+| `GET/DELETE /gdpr/*` | `X-Admin-Key` | `main.py:425-478` |
+| `GET /health*` | none (no PII returned) | `app/routers/health.py` |
+
+No change from T4/T4.5's own inventory found — re-verification, not new
+findings.
+
+**Encryption, after this task.** `Client.google_token` and
+`Client.email_config` (SMTP credentials) are encrypted at rest (T8, D50).
+Customer PII itself — `appointments.customer_name`/`customer_email`,
+`chat_sessions.messages` — is **not** encrypted at rest; T8's scope was
+credentials (things that grant access to another system), not customer
+data fields. Whether the underlying disk/database volume is encrypted at
+rest independent of the application is a Railway platform question, not a
+code question — same "unconfirmed" status as Railway's region (§6).
+
+**Sub-processors.** Unchanged from §2 above — T8 doesn't add or remove one.
+Worth restating here since it's adjacent: OpenAI still receives full
+conversation content in the US on every message with no signed DPA (§2, §6
+— unchanged); Google Calendar and the client's own SMTP server are
+client-owned per D11/D12, so they're the *business's* sub-processors, not
+ours, for those two.
+
+**Logs.** T7.1 (D48) fixed the logger-hierarchy defect and removed the four
+sites logging raw customer message content at INFO; two new tests
+(`tests/harness/test_t71_no_pii_at_default_level.py`) prove no customer PII
+reaches `logs/flowzy.log`/`errors.log` at the genuine default level — not
+re-run as a fresh audit this session, but T8 added no new customer-PII log
+call: every new log line this task added (`app/utils/crypto.py`,
+`app/services/email_service.py`, `app/services/calendar_service.py`,
+`main.py`'s `_verify_credential_encryption()`) logs only `client_id`,
+static text, and type names — never token/password content or the
+encryption key. Proven directly by
+`tests/test_t08_credential_encryption.py::TestNoKeyMaterialInLogs`, which
+asserts a real secret and the real key are absent from `caplog` across an
+encrypt/decrypt/failure cycle.

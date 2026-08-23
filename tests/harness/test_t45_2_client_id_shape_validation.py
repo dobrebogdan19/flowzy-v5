@@ -145,8 +145,12 @@ async def test_complete_nul_byte_client_id_returns_404_not_500(client, db_sessio
 @pytest.mark.api
 @pytest.mark.isolation
 async def test_gdpr_export_nul_byte_client_id_returns_404_not_500(client):
+    # T8.5 (D51): URL now takes an email segment, matching
+    # /gdpr/delete-customer/{client_id}/{email} below - the shape-validation
+    # dependency still runs (and still rejects) before either segment's
+    # content matters.
     resp = await client.get(
-        f"/gdpr/data-export/{NUL_ID}", headers={"X-Admin-Key": TEST_ADMIN_KEY},
+        f"/gdpr/data-export/{NUL_ID}/someone@example.com", headers={"X-Admin-Key": TEST_ADMIN_KEY},
     )
     assert resp.status_code == 404, resp.text
 

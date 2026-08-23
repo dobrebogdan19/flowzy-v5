@@ -156,6 +156,17 @@ class CalendarFake:
         # of Shape A is a separate, undischarged Finding - see D46 - not
         # something this fake reproduces).
         self._create_event_no_token = False
+        # T6.5 (D49): the counterpart to _create_event_no_token, for the
+        # AVAILABILITY side - a token dead/missing before any call is
+        # attempted. Production: CalendarService.get_busy_slots() now
+        # returns None (not []) when self.service is unset, and that None
+        # propagates through get_available_slots()/get_next_available_days()/
+        # is_slot_available() without raising. Deliberately independent of
+        # _create_event_no_token (same reasoning as that flag's own docstring:
+        # a test may want to exercise either surface alone, or - matching a
+        # real dead token, which affects the one CalendarService instance for
+        # its whole lifetime - both at once).
+        self._availability_no_token = False
 
     # --- mode setters, chainable ---
 
@@ -188,6 +199,14 @@ class CalendarFake:
         configured), matching the production code path where a dead token
         never raises anything, only ever returns falsy."""
         self._create_event_no_token = True
+        return self
+
+    def set_availability_no_token(self) -> "CalendarFake":
+        """T6.5 (D49, Shape A on the availability side): get_next_available_days()
+        and is_slot_available() return None, no exception - the counterpart
+        to set_create_event_no_token() above, for the read side instead of
+        the write side."""
+        self._availability_no_token = True
         return self
 
     def _maybe_raise(self):
@@ -224,14 +243,18 @@ class CalendarFake:
     # get_busy_slots() itself can't produce.
 
     async def get_next_available_days(self, num_days: int = 14,
-                                        service_duration_minutes: int | None = None) -> list[dict]:
+                                        service_duration_minutes: int | None = None) -> list[dict] | None:
+        if self._availability_no_token:
+            return None
         if self._mode == "timeout":
             self._maybe_raise()
         return self._days
 
     async def is_slot_available(self, date_str: str, time_str: str,
                                  calendar_id: str = "primary",
-                                 service_duration_minutes: int | None = None) -> bool:
+                                 service_duration_minutes: int | None = None) -> bool | None:
+        if self._availability_no_token:
+            return None
         for day in self._days:
             if day.get("date") == date_str:
                 return time_str in day.get("slots", [])

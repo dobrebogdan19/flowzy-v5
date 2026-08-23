@@ -15,7 +15,13 @@ class ChatSession(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     session_id = Column(String(36), unique=True, nullable=False, index=True)
     client_id = Column(String(100), nullable=False, index=True)
-    customer_email = Column(String(255), nullable=True, index=True)  # populated on booking for GDPR erasure
+    # T8.5 (D51): NOT populated anywhere in this codebase - grepped and
+    # confirmed. GDPR erasure/export instead scan `messages` content for
+    # the email (SessionService._find_customer_sessions()). If this column
+    # were written on booking, both lookups could become an exact indexed
+    # match instead of a substring scan - a bigger change than T8.5, see
+    # D51's Finding.
+    customer_email = Column(String(255), nullable=True, index=True)
     messages = Column(JSON, default=list)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), onupdate=lambda: datetime.now(timezone.utc).replace(tzinfo=None))

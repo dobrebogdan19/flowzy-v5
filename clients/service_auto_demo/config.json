@@ -1,0 +1,39 @@
+{
+  "client_id": "service_auto_demo",
+  "business_name": "Service Auto Moldovan",
+  "business_type": "auto",
+  "vertical": "auto",
+  "bot_name": "Radu",
+  "plan": "professional",
+  "active": true,
+  "service_durations": {
+    "revizie completa": 120,
+    "schimb ulei si filtre": 60,
+    "schimb placute frana": 90,
+    "diagnoza computerizata": 30,
+    "schimb distributie": 240,
+    "geometrie roti": 60,
+    "schimb anvelope": 45,
+    "incarcare clima": 45
+  },
+  "contact": {
+    "phone": "0745 302 118",
+    "email": "programari@serviceautomoldovan.ro",
+    "address": "Șos. Berceni 112, București"
+  },
+  "schedule": {
+    "monday":    {"open": "08:00", "close": "18:00"},
+    "tuesday":   {"open": "08:00", "close": "18:00"},
+    "wednesday": {"open": "08:00", "close": "18:00"},
+    "thursday":  {"open": "08:00", "close": "18:00"},
+    "friday":    {"open": "08:00", "close": "18:00"},
+    "saturday":  {"open": "09:00", "close": "14:00"},
+    "sunday": null
+  },
+  "widget_config": {
+    "language": "ro",
+    "tone": "friendly",
+    "greeting_template": "Bună ziua! Sunt {bot_name} de la {business_name}. Cu ce vă pot ajuta?",
+    "confirmation_message": ""
+  }
+}

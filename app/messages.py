@@ -218,6 +218,102 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "ro": "o eroare temporară Google Calendar",
         "en": "a temporary Google Calendar error",
     },
+    # T6.5 (D49): distinct from MESSAGE_LIMIT_EXCEEDED and from the
+    # genuinely-no-slots wording (ASK_TIME_NO_SLOTS, DAY_REQUESTED_FULL) -
+    # this fires only when availability itself could not be determined
+    # (calendar_service.get_busy_slots() returned None, not []), never when
+    # it was determined and came back empty. Approved verbatim by Dobre.
+    # Live at three call sites: chat.py's day/time-ask short-circuit, and
+    # AppointmentService.create_appointment()'s booking-time guard.
+    "CALENDAR_CANNOT_VERIFY": {
+        "ro": "Momentan nu pot verifica disponibilitatea. Vă rugăm să sunați la {phone} pentru o programare.",
+        "en": "I can't check availability right now. Please call {phone} to book.",
+    },
+    # T6.5 (D49): owner alert for a customer who reached booking confirmation
+    # while availability could not be verified. No appointment row exists to
+    # mark calendar_sync_failed_at on (unlike OWNER_CALENDAR_SYNC_FAILED,
+    # T6/D46) - the booking was never created, so this is the only signal
+    # the owner gets. Same seam as D45/D46: EmailService.send_owner_alert().
+    "OWNER_CALENDAR_UNAVAILABLE_AT_BOOKING_SUBJECT": {
+        "ro": "{business_name} — o programare nu a putut fi verificată în Google Calendar",
+        "en": "{business_name} — a booking could not be verified against Google Calendar",
+    },
+    "OWNER_CALENDAR_UNAVAILABLE_AT_BOOKING": {
+        "ro": (
+            "Bună ziua,\n\n"
+            "{customer_name} ({customer_email}) a încercat să facă o programare pentru "
+            "{service} pe {date} la {time}, dar disponibilitatea nu a putut fi verificată "
+            "în Google Calendar — conexiunea nu funcționează momentan.\n\n"
+            "Nu a fost creată nicio programare în sistem. Clientul a fost rugat să sune la "
+            "{phone}. Vă rugăm verificați conexiunea cu Google Calendar cât mai curând.\n\n"
+            "SomehowAI"
+        ),
+        "en": (
+            "Hello,\n\n"
+            "{customer_name} ({customer_email}) tried to book {service} on {date} at "
+            "{time}, but availability could not be verified against Google Calendar — the "
+            "connection isn't working right now.\n\n"
+            "No appointment was created in the system. The customer was asked to call "
+            "{phone}. Please check the Google Calendar connection as soon as possible.\n\n"
+            "SomehowAI"
+        ),
+    },
+    # T8 (D50): the client's own email_config could not be decrypted (wrong
+    # key or corrupted data). Fires from AppointmentService when a booking's
+    # confirmation email was skipped for this reason, and from main.py's
+    # startup verification check when it finds a damaged row proactively
+    # (no appointment context in that case - hence no {customer_name} etc.).
+    "OWNER_EMAIL_CREDENTIALS_CORRUPTED_SUBJECT": {
+        "ro": "{business_name} — datele de email nu pot fi citite",
+        "en": "{business_name} — your email credentials can't be read",
+    },
+    "OWNER_EMAIL_CREDENTIALS_CORRUPTED": {
+        "ro": (
+            "Bună ziua,\n\n"
+            "Datele de conectare la contul dumneavoastră de email (folosite pentru "
+            "confirmările trimise clienților) nu mai pot fi citite din sistem. Este "
+            "posibil ca emailurile de confirmare să nu mai ajungă la clienți până "
+            "când reconfigurați aceste date.\n\n"
+            "Vă rugăm să ne contactați pentru a le reconfigura.\n\n"
+            "SomehowAI"
+        ),
+        "en": (
+            "Hello,\n\n"
+            "Your email account credentials (used for the confirmations sent to "
+            "your customers) can no longer be read by the system. Confirmation "
+            "emails may not be reaching your customers until these are "
+            "reconfigured.\n\n"
+            "Please contact us to reconfigure them.\n\n"
+            "SomehowAI"
+        ),
+    },
+    # T8 (D50): the client's own Google Calendar token could not be
+    # decrypted. Only fires from main.py's startup verification check - a
+    # live booking attempt with the same underlying problem already goes
+    # through CALENDAR_CANNOT_VERIFY / OWNER_CALENDAR_UNAVAILABLE_AT_BOOKING
+    # (T6.5), which has appointment context this doesn't.
+    "OWNER_CALENDAR_CREDENTIALS_CORRUPTED_SUBJECT": {
+        "ro": "{business_name} — conexiunea cu Google Calendar nu poate fi citită",
+        "en": "{business_name} — your Google Calendar connection can't be read",
+    },
+    "OWNER_CALENDAR_CREDENTIALS_CORRUPTED": {
+        "ro": (
+            "Bună ziua,\n\n"
+            "Datele de conectare la Google Calendar nu mai pot fi citite din "
+            "sistem. Este posibil ca programările noi să nu mai fie adăugate "
+            "automat în calendar până când reconectați contul.\n\n"
+            "Vă rugăm să ne contactați pentru a reconecta Google Calendar.\n\n"
+            "SomehowAI"
+        ),
+        "en": (
+            "Hello,\n\n"
+            "Your Google Calendar connection details can no longer be read by "
+            "the system. New bookings may not be added to your calendar "
+            "automatically until it's reconnected.\n\n"
+            "Please contact us to reconnect Google Calendar.\n\n"
+            "SomehowAI"
+        ),
+    },
     "SESSION_ALREADY_DONE": {
         "ro": "Programarea ta a fost înregistrată! Pentru o nouă programare te rog să începi o conversație nouă. 😊",
         "en": "Your appointment has been registered! For a new booking, please start a new conversation. 😊",

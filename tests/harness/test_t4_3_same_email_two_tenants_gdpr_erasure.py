@@ -105,10 +105,17 @@ async def test_erasure_scoped_to_one_tenant_does_not_delete_the_others_row(
 async def test_data_export_scoped_to_one_tenant_does_not_include_the_others_row(
     client, db_session, two_tenant_clients, demo_professional_en_client,
 ):
-    """Same colliding-email setup, but for the read side
-    (`GET /gdpr/data-export/{client_id}`) - the export for tenant A must
-    list only tenant A's appointment even though tenant B has a row for the
-    exact same customer_email."""
+    """Same colliding-email setup, but for the read side.
+
+    T8.5 (D51): `GET /gdpr/data-export/{client_id}` used to take no email at
+    all and return every appointment for the whole tenant — this test's own
+    old assertion (`data-export/{client_id}`, no email) exercised exactly
+    that defect, not a property worth preserving. The URL now matches
+    `/gdpr/delete-customer/{client_id}/{email}`'s shape
+    (`/gdpr/data-export/{client_id}/{email}`); updated in place per D6, and
+    extended to prove tenant isolation for the new `chat_sessions` key too,
+    with the same colliding-email setup the erasure test above already
+    uses (not a new mechanism)."""
     professional, _starter = two_tenant_clients
 
     apt_a = Appointment(
@@ -131,14 +138,31 @@ async def test_data_export_scoped_to_one_tenant_does_not_include_the_others_row(
         appointment_time=time(11, 0),
         status="confirmed",
     )
-    db_session.add_all([apt_a, apt_b])
+    session_a = ChatSession(
+        session_id="t4-export-session-a",
+        client_id=professional.client_id,
+        messages=[{"role": "email_tag", "content": SHARED_EMAIL}],
+        expires_at=datetime(2030, 1, 1),
+    )
+    session_b = ChatSession(
+        session_id="t4-export-session-b",
+        client_id=demo_professional_en_client.client_id,
+        messages=[{"role": "email_tag", "content": SHARED_EMAIL}],
+        expires_at=datetime(2030, 1, 1),
+    )
+    db_session.add_all([apt_a, apt_b, session_a, session_b])
     await db_session.commit()
 
     resp = await client.get(
-        f"/gdpr/data-export/{professional.client_id}",
+        f"/gdpr/data-export/{professional.client_id}/{SHARED_EMAIL}",
         headers={"X-Admin-Key": TEST_ADMIN_KEY},
     )
     assert resp.status_code == 200, resp.text
-    exported_ids = {a["appointment_id"] for a in resp.json()["appointments"]}
+    body = resp.json()
+    exported_ids = {a["appointment_id"] for a in body["appointments"]}
     assert "APT-T4X0001A" in exported_ids
     assert "APT-T4X0001B" not in exported_ids
+
+    exported_session_ids = {s["session_id"] for s in body["chat_sessions"]}
+    assert "t4-export-session-a" in exported_session_ids
+    assert "t4-export-session-b" not in exported_session_ids

@@ -17,6 +17,7 @@ from datetime import date
 import pytest
 from sqlalchemy import select
 
+from app.messages import get_message
 from app.models.session import ChatSession
 from app.services.session_service import get_booking_state
 from app.services.ai_service import (
@@ -391,7 +392,26 @@ class TestD5ZeroGptCallsPreserved:
         corrected_data = await _turn("am gresit, e ion.corect@test.ro")
         assert "ion.corect@test.ro" in corrected_data["message"]
         final_data = await _turn("da")
-        assert final_data["appointment_created"] is True
+        # T6.5 (D49): this test's own _fake_calendar() only patches chat.py's
+        # calendar binding (see its docstring/definition above) - it never
+        # patched appointment_service.py's own get_calendar_service() call,
+        # so the actual booking-time check has always hit a real,
+        # credential-less CalendarService. Before T6.5, is_slot_available()
+        # on that dead-token service returned True (a false positive -
+        # "nothing booked" was indistinguishable from "couldn't check"),
+        # so this assertion used to read `is True`: the booking silently
+        # went through into a slot nobody actually verified, then failed at
+        # create_event() too and got marked/notified by T6's own path (a
+        # "harmless" side effect from T6's perspective — see Session 43's
+        # log entry — but exactly the silent-double-booking risk T6.5 exists
+        # to close). Now is_slot_available() correctly reports "unverifiable"
+        # and the booking is refused instead of created. GPT call count is
+        # unaffected either way — `AIService.chat` stays monkeypatched to
+        # raise for the whole test, including this turn.
+        assert final_data["appointment_created"] is False
+        assert final_data["message"] == get_message("CALENDAR_CANNOT_VERIFY", "ro").format(
+            phone=sample_client.contact["phone"]
+        )
 
         state = await _fetch_state(db_session, session_id)
-        assert state["phase"] == "done"
+        assert state["phase"] == "scheduling"

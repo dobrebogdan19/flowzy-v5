@@ -24,6 +24,86 @@ logger = setup_logging()
 settings = get_settings()
 
 
+async def _verify_credential_encryption(db) -> None:
+    """T8 (D50): CREDENTIAL_ENCRYPTION_KEY's format is validated at Settings
+    construction (app/config.py) - that catches missing/malformed keys
+    before this ever runs. It cannot catch a well-formed but WRONG key
+    (rotated, rolled back) - that can only be found by trying it against
+    real stored data, which is what this does, once, at startup.
+
+    Bounded failure rule (D50): every client's google_token/email_config is
+    read through the normal ORM (EncryptedText/EncryptedJSON already
+    decrypt-or-sentinel each one). If NONE of the stored credentials decrypt
+    and at least one exists, the key itself is wrong - abort startup, since
+    booting with a key that can't read any of its own data is worse than
+    refusing to boot. If SOME decrypt and some don't, the key is fine and
+    specific rows are damaged (e.g. an interrupted write, a manual DB edit)
+    - refusing to boot over one bad row would take every other client
+    offline for it, so instead: log each one at ERROR and notify its
+    owner (same mechanism a live booking already uses for the equivalent
+    per-booking failure - see AppointmentService), then start normally.
+
+    This is a decision, not the only defensible one: at this app's current
+    scale (a handful of clients), "all failed" is a weaker statistical
+    signal than it would be at hundreds - one client with one bad row IS
+    100% of a 1-credential sample. Accepted anyway, per D50: the
+    alternative (never aborting) can't distinguish a wrong key from mass
+    corruption at all, which is the more dangerous blind spot of the two.
+    """
+    from sqlalchemy import select
+    from app.models import Client
+    from app.utils.crypto import DECRYPTION_FAILED, CORRUPTED_JSON_MARKER
+    from app.services.appointment_service import AppointmentService
+
+    result = await db.execute(select(Client))
+    clients = list(result.scalars().all())
+
+    total_checked = 0
+    failed: list = []  # (client, "calendar" | "email")
+
+    for c in clients:
+        if c.google_token:
+            total_checked += 1
+            if c.google_token == DECRYPTION_FAILED:
+                failed.append((c, "calendar"))
+        if c.email_config:
+            total_checked += 1
+            if isinstance(c.email_config, dict) and c.email_config.get(CORRUPTED_JSON_MARKER):
+                failed.append((c, "email"))
+
+    if total_checked == 0:
+        return  # nothing encrypted exists yet - nothing to verify
+
+    if len(failed) == total_checked:
+        raise RuntimeError(
+            f"CREDENTIAL_ENCRYPTION_KEY cannot decrypt ANY of {total_checked} "
+            f"stored credential(s) across {len(clients)} client(s). This is "
+            f"almost certainly the wrong key (rotated, rolled back, or "
+            f"misconfigured) - refusing to start rather than run with every "
+            f"calendar/email integration silently broken."
+        )
+
+    if failed:
+        logger.error(
+            f"⚠️ CREDENTIAL_ENCRYPTION_KEY verified OK ({total_checked - len(failed)}/"
+            f"{total_checked} stored credentials decrypt) but {len(failed)} "
+            f"row(s) are individually damaged - continuing startup, alerting "
+            f"affected owners."
+        )
+        appt_svc = AppointmentService(db)
+        for client, kind in failed:
+            logger.error(f"❌ [{client.client_id}] {kind} credential could not be decrypted at startup")
+            try:
+                if kind == "email":
+                    await appt_svc._notify_owner_email_credentials_corrupted(client)
+                else:
+                    await appt_svc._notify_owner_calendar_credentials_corrupted(client)
+            except Exception as e:
+                logger.error(f"❌ [{client.client_id}] Could not send credentials-corrupted alert: {e}")
+    else:
+        logger.info(f"✅ CREDENTIAL_ENCRYPTION_KEY verified against {total_checked} stored credential(s)")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("=" * 60)
@@ -64,6 +144,7 @@ async def lifespan(app: FastAPI):
     await init_db()
 
     async with get_db_session() as db:
+        await _verify_credential_encryption(db)
         stats = await sync_clients_on_startup(db)
         logger.info(f"📁 Client sync: created={stats['created']}, updated={stats['updated']}")
 
@@ -419,25 +500,40 @@ async def terms_of_service():
     return TERMS_OF_SERVICE_HTML
 
 
-@app.get("/gdpr/data-export/{client_id}")
+@app.get("/gdpr/data-export/{client_id}/{email}")
 async def gdpr_data_export(
     client_id: str,
+    email: str,
     _admin: bool = Depends(verify_admin_key),
     _shape: str = Depends(validate_client_id_shape),
 ):
-    """GDPR data export — requires X-Admin-Key"""
+    """GDPR data export for one customer — requires X-Admin-Key.
+
+    T8.5 (D51): scoped to (client_id, email), matching
+    /gdpr/delete-customer/{client_id}/{email}'s own shape - this used to
+    take only client_id and return every customer's appointments for that
+    tenant at once, which is a data breach in response to a compliance
+    request. Covers exactly what erasure covers (appointments + chat
+    sessions), via the same lookups erasure itself uses
+    (AppointmentService.get_customer_appointments(),
+    SessionService.get_customer_sessions()) - so the two can't disagree
+    about what "this person's data" means.
+    """
     from app.database import AsyncSessionLocal
     from app.services import ClientService, AppointmentService
+    from app.services.session_service import SessionService
 
     async with AsyncSessionLocal() as db:
         client_svc = ClientService(db)
         appt_svc = AppointmentService(db)
+        session_svc = SessionService(db)
 
         client = await client_svc.get_client(client_id)
         if not client:
             return JSONResponse({"error": "Client not found"}, status_code=404)
 
-        appointments = await appt_svc.get_client_appointments(client_id)
+        appointments = await appt_svc.get_customer_appointments(client_id, email)
+        sessions = await session_svc.get_customer_sessions(client_id, email)
 
         export_data = {
             "client": {
@@ -458,6 +554,15 @@ async def gdpr_data_export(
                     "created_at": str(a.created_at)
                 }
                 for a in appointments
+            ],
+            "chat_sessions": [
+                {
+                    "session_id": s.session_id,
+                    "messages": s.messages or [],
+                    "created_at": str(s.created_at),
+                    "updated_at": str(s.updated_at),
+                }
+                for s in sessions
             ],
             "export_date": datetime.utcnow().isoformat(),
             "note": "This is your personal data export. Keep it safe."

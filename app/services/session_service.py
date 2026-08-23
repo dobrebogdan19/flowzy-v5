@@ -142,18 +142,24 @@ class SessionService:
         session.updated_at = datetime.utcnow()
         await self.db.flush()
 
-    async def delete_customer_sessions(self, client_id: str, customer_email: str) -> int:
-        """
-        GDPR right-to-erasure: deletes sessions containing the customer email.
-        Filters in Python because the JSON column needs to work across SQLite and PG.
-        """
+    async def _find_customer_sessions(self, client_id: str, customer_email: str) -> List[ChatSession]:
+        """T8.5 (D51): the one lookup both GDPR erasure and GDPR export are
+        built on - a single source of truth so the two can never silently
+        drift apart on "what counts as this customer's session data".
+        Filters in Python (not SQL) because the JSON `messages` column needs
+        to work identically across SQLite and PG, and because there is no
+        indexed column to filter on instead - see ChatSession.customer_email
+        (`app/models/session.py`), declared but never populated; using it
+        here would make this an exact-match query instead of a substring
+        scan, but that is a bigger change than this task (Finding filed,
+        docs/BACKEND-STATE.md)."""
         result = await self.db.execute(
             select(ChatSession).where(ChatSession.client_id == client_id)
         )
         sessions = result.scalars().all()
 
         email_lower = customer_email.lower()
-        deleted = 0
+        matches = []
         for session in sessions:
             messages = session.messages or []
             parts = []
@@ -162,8 +168,25 @@ class SessionService:
                 parts.append(c if isinstance(c, str) else "")
             content = " ".join(parts).lower()
             if email_lower in content:
-                await self.db.delete(session)
-                deleted += 1
+                matches.append(session)
+        return matches
+
+    async def get_customer_sessions(self, client_id: str, customer_email: str) -> List[ChatSession]:
+        """T8.5 (D51): read-only counterpart to delete_customer_sessions(),
+        for GDPR export - same lookup, so export returns exactly what
+        erasure would remove, never more or less."""
+        return await self._find_customer_sessions(client_id, customer_email)
+
+    async def delete_customer_sessions(self, client_id: str, customer_email: str) -> int:
+        """
+        GDPR right-to-erasure: deletes sessions containing the customer email.
+        """
+        sessions = await self._find_customer_sessions(client_id, customer_email)
+
+        deleted = 0
+        for session in sessions:
+            await self.db.delete(session)
+            deleted += 1
 
         if deleted:
             await self.db.flush()

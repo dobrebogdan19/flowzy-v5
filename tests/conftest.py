@@ -22,6 +22,13 @@ os.environ["ADMIN_API_KEY"] = "test-admin-key-123"
 os.environ["RATE_LIMIT_REQUESTS_PER_MINUTE"] = "10000"
 os.environ["RATE_LIMIT_REQUESTS_PER_HOUR"] = "100000"
 
+# T8 (D50): a fixed, valid Fernet key so every test run decrypts what it
+# just encrypted - Settings() (app/config.py) fails at import time without
+# one, the same way OPENAI_API_KEY already does above. Fixed, not
+# regenerated per run, so a test can assert against a specific stored
+# ciphertext shape without the key itself changing under it.
+os.environ["CREDENTIAL_ENCRYPTION_KEY"] = "zGz8x4x1Qw3RfN0lXzq6Z0v3s1oKq8h9m2Fj7Yb5Dn0="
+
 TEST_ADMIN_KEY = "test-admin-key-123"
 
 from app.database import Base, get_db

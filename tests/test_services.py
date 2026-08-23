@@ -393,11 +393,22 @@ class TestCalendarSlotDuration:
         svc.work_hours = svc._parse_schedule(client.schedule)
         return svc
 
+    @staticmethod
+    async def _zero_busy(date_str, calendar_id='primary'):
+        """T6.5 (D49): a genuine, successful check that finds nothing booked
+        - [] means "determined and empty", not "couldn't determine" (that's
+        None now). These duration-arithmetic tests only care about the slot
+        math for a clean day, so they stub get_busy_slots() explicitly
+        instead of relying on `svc.service = None` for an empty busy list
+        (that no longer means "empty", it means "unverifiable" - see D49)."""
+        return []
+
     @pytest.mark.unit
     @pytest.mark.asyncio
     async def test_default_60_min_slots(self):
         """60-minute slots: 9:00–11:00 for a 9–12 window (no busy ranges)"""
         svc = self._make_service(60)
+        svc.get_busy_slots = self._zero_busy
         # Monday 2026-03-23
         slots = await svc.get_available_slots("2026-03-23")
         assert slots == ["09:00", "10:00", "11:00"]
@@ -407,6 +418,7 @@ class TestCalendarSlotDuration:
     async def test_30_min_slots(self):
         """30-minute slots: 09:00, 09:30, 10:00, 10:30, 11:00, 11:30 for a 9–12 window"""
         svc = self._make_service(30)
+        svc.get_busy_slots = self._zero_busy
         slots = await svc.get_available_slots("2026-03-23")
         assert slots == ["09:00", "09:30", "10:00", "10:30", "11:00", "11:30"]
 
@@ -415,6 +427,7 @@ class TestCalendarSlotDuration:
     async def test_45_min_slots(self):
         """45-minute slots fit evenly within 9–12 (180 min / 45 = 4 slots)"""
         svc = self._make_service(45)
+        svc.get_busy_slots = self._zero_busy
         slots = await svc.get_available_slots("2026-03-23")
         assert slots == ["09:00", "09:45", "10:30", "11:15"]
 

@@ -1,0 +1,38 @@
+{
+  "client_id": "notariat_demo",
+  "business_name": "Biroul Notarial Ionescu",
+  "business_type": "legal",
+  "vertical": "legal",
+  "bot_name": "Elena",
+  "plan": "professional",
+  "active": true,
+  "service_durations": {
+    "autentificare contract vanzare-cumparare": 60,
+    "autentificare procura": 30,
+    "declaratie notariala": 30,
+    "succesiune": 90,
+    "legalizare copii": 15,
+    "contract de donatie": 60,
+    "certificare data certa": 15
+  },
+  "contact": {
+    "phone": "0721 445 890",
+    "email": "contact@notariationeescu.ro",
+    "address": "Str. Victoriei 34, București"
+  },
+  "schedule": {
+    "monday":    {"open": "09:00", "close": "17:00"},
+    "tuesday":   {"open": "09:00", "close": "17:00"},
+    "wednesday": {"open": "09:00", "close": "17:00"},
+    "thursday":  {"open": "09:00", "close": "17:00"},
+    "friday":    {"open": "09:00", "close": "14:00"},
+    "saturday": null,
+    "sunday": null
+  },
+  "widget_config": {
+    "language": "ro",
+    "tone": "friendly",
+    "greeting_template": "Bună ziua! Sunt {bot_name} de la {business_name}. Cu ce vă pot ajuta?",
+    "confirmation_message": ""
+  }
+}

@@ -199,6 +199,27 @@ async def chat(
                             calendar_svc.get_next_available_days(14, service_duration_minutes=_duration),
                             timeout=8.0
                         )
+                        if available_days is None:
+                            # T6.5 (D49): token dead/missing before any call
+                            # was attempted (Shape A, D46's own open Finding) -
+                            # every hour would otherwise compute as free.
+                            # Only short-circuits while the customer is
+                            # actually being asked for a day/time answer that
+                            # would need this data - service/name/email don't
+                            # need calendar, and the scheduling-phase "da"
+                            # confirmation goes through AppointmentService's
+                            # own booking-time guard instead (see D49).
+                            if phase == "collecting" and booking_state.get("awaiting_field") in ("day", "time"):
+                                _cu_lang = "en" if language == "en" else "ro"
+                                _cu_phone = (client.contact or {}).get("phone", "")
+                                _cu_msg = get_message("CALENDAR_CANNOT_VERIFY", _cu_lang).format(phone=_cu_phone)
+                                _cu_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+                                await session_svc.save_messages(session_id, request.message, _cu_msg, booking_state=_cu_clean)
+                                await usage_svc.increment_messages(client_id)
+                                await client_svc.update_last_activity(client_id)
+                                _diag(f"[CALENDAR-UNAVAILABLE] awaiting_field={booking_state.get('awaiting_field')!r} → Python message, no GPT")
+                                return ChatResponse(success=True, message=_cu_msg, session_id=session_id, bot_name=client.bot_name)
+                            available_days = []
                         _diag(f"[SLOTS] Phase: {booking_state.get('phase')}")
                         _diag(f"[SLOTS] Day selected: {booking_state.get('day')}")
                         _diag(f"[SLOTS] Available days fetched: {len(available_days)} days")
@@ -243,6 +264,33 @@ async def chat(
                 if phase == "done":
                     if is_booking_intent(msg, language):
                         phase = "idle"
+                        # T8.5 (D51): a completed booking followed by a new
+                        # one must never share a ChatSession row with a
+                        # DIFFERENT customer's data - GDPR export/erasure
+                        # (both scan a session's whole message content for
+                        # one email, T8.5) would otherwise hand one
+                        # customer's export the other's typed content, or
+                        # delete it out from under them. The new booking's
+                        # own email isn't known yet at this exact point (not
+                        # collected this turn), so "only split if it turns
+                        # out to differ" would mean retroactively re-keying
+                        # messages already saved under the old session_id
+                        # once the email IS known, deep inside this file's
+                        # dispersed return sites - the kind of restructuring
+                        # T1.5 gates. Splitting unconditionally is a strict
+                        # superset of the safety property (never two
+                        # customers in one row) and costs only: a same-
+                        # person repeat booking (S26) now spans two
+                        # ChatSession rows instead of one, which nothing in
+                        # this codebase currently depends on. Reassigning
+                        # session_id/history here is enough - both are
+                        # locals every later save_messages()/ChatResponse()
+                        # call in this request already references by name;
+                        # no other call site changes. session_id=None forces
+                        # get_or_create() down its own existing
+                        # fresh-session path (same one an expired/unknown
+                        # session_id already takes - not a new mechanism).
+                        session_id, history = await session_svc.get_or_create(client_id, None)
                     else:
                         _done_msg = get_message("SESSION_ALREADY_DONE", language if language == "en" else "ro")
                         return ChatResponse(
@@ -386,6 +434,15 @@ async def chat(
                                     calendar_svc.get_next_available_days(14, service_duration_minutes=_init_dur),
                                     timeout=8.0
                                 )
+                                if available_days is None:
+                                    # T6.5 (D49): booking_state was just reset
+                                    # above, so awaiting_field here can only be
+                                    # "service" or "name" (never "day"/"time")
+                                    # - no customer-facing message to show yet.
+                                    # Normalize so len() below and every
+                                    # downstream `available_days`-shaped read
+                                    # don't have to special-case None.
+                                    available_days = []
                                 _diag(f"[SLOTS] Available days fetched (idle→collecting): {len(available_days)} days")
                             except Exception as e:
                                 # T6 (D46): see the twin except block above —

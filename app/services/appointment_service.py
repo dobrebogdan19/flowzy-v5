@@ -131,6 +131,27 @@ class AppointmentService:
                         f"({categorize_calendar_failure(e) if isinstance(e, _CALENDAR_EXCEPTIONS) else type(e).__name__}): {e}"
                     )
                     raise
+                if is_available is None:
+                    # T6.5 (D49): a dead/missing token (Shape A) makes
+                    # is_slot_available() return None, not True or False -
+                    # we genuinely do not know if this slot is free. Unlike
+                    # T6/D46's mark-and-notify path (create_event() failing
+                    # AFTER availability was already confirmed clean), booking
+                    # here would risk the exact double-booking Dobre's
+                    # decision exists to prevent - no row is created. The
+                    # owner is still notified, since there is no
+                    # calendar_sync_failed_at row to carry that signal
+                    # instead.
+                    logger.warning(
+                        f"⚠️ [{client_id}] Cannot verify calendar availability for "
+                        f"{date_str} {time_str} — booking not created"
+                    )
+                    try:
+                        await self._notify_owner_calendar_unavailable(client, appointment_data)
+                    except Exception as e:
+                        logger.error(f"⚠️ [{client_id}] Owner calendar-unavailable alert could not be sent: {e}")
+                    _phone = (client.contact or {}).get("phone", "")
+                    return (None, get_message("CALENDAR_CANNOT_VERIFY", "en" if _en else "ro").format(phone=_phone))
                 if not is_available:
                     invalidate_slots_cache(client_id)
                     return (None, get_message("APPOINTMENT_SLOT_NO_LONGER_AVAILABLE", "en" if _en else "ro"))
@@ -243,12 +264,24 @@ class AppointmentService:
             if 'email' in client.features and appointment.customer_email:
                 try:
                     email_svc = get_email_service(client)
-                    email_sent = await email_svc.send_confirmation(appointment_data)
-                    if email_sent:
-                        appointment.confirmation_email_sent = datetime.now(timezone.utc).replace(tzinfo=None)
-                        await self.db.flush()
-                        usage_svc = UsageService(self.db)
-                        await usage_svc.increment_emails(client_id)
+                    if email_svc.credentials_corrupted:
+                        # T8 (D50): the client's own SMTP credential is
+                        # unusable - send_confirmation() already refuses to
+                        # send for this reason (never rerouted through a
+                        # system fallback for a customer-facing email). The
+                        # booking itself still succeeds; only notify the
+                        # owner, same as T6's calendar-failure pattern.
+                        try:
+                            await self._notify_owner_email_credentials_corrupted(client)
+                        except Exception as e:
+                            logger.error(f"⚠️ [{client_id}] Owner email-credentials-corrupted alert could not be sent: {e}")
+                    else:
+                        email_sent = await email_svc.send_confirmation(appointment_data)
+                        if email_sent:
+                            appointment.confirmation_email_sent = datetime.now(timezone.utc).replace(tzinfo=None)
+                            await self.db.flush()
+                            usage_svc = UsageService(self.db)
+                            await usage_svc.increment_emails(client_id)
                 except Exception as e:
                     logger.error(f"⚠️ [{client_id}] Email failed (appointment still created): {e}")
 
@@ -294,6 +327,99 @@ class AppointmentService:
             business_name=client.business_name,
         )
 
+        email_svc = get_email_service(client)
+        await email_svc.send_owner_alert(owner_email, subject, body)
+
+    async def _notify_owner_calendar_unavailable(
+        self, client: Client, appointment_data: dict
+    ) -> None:
+        """T6.5 (D49): a customer reached booking confirmation while calendar
+        availability could not be verified. No appointment row was created,
+        so unlike _notify_owner_calendar_sync_failed there is nothing to mark
+        calendar_sync_failed_at on - this email is the owner's only signal.
+        Same seam (EmailService.send_owner_alert()), built from
+        appointment_data directly since no Appointment row exists yet."""
+        owner_email = (client.contact or {}).get("email")
+        if not owner_email:
+            logger.warning(f"⚠️ [{client.client_id}] No owner contact email — cannot send calendar-unavailable-at-booking alert")
+            return
+
+        language = (client.widget_config or {}).get("language", "ro")
+        lang = language if language == "en" else "ro"
+        phone = (client.contact or {}).get("phone", "")
+
+        body = get_message("OWNER_CALENDAR_UNAVAILABLE_AT_BOOKING", lang).format(
+            customer_name=appointment_data.get("customer_name", ""),
+            customer_email=appointment_data.get("customer_email") or "",
+            service=appointment_data.get("service", ""),
+            date=appointment_data.get("date", ""),
+            time=appointment_data.get("time", ""),
+            phone=phone,
+        )
+        subject = get_message("OWNER_CALENDAR_UNAVAILABLE_AT_BOOKING_SUBJECT", lang).format(
+            business_name=client.business_name,
+        )
+
+        email_svc = get_email_service(client)
+        await email_svc.send_owner_alert(owner_email, subject, body)
+
+    async def _notify_owner_email_credentials_corrupted(self, client: Client) -> None:
+        """T8 (D50): the client's own email_config failed to decrypt (wrong
+        key or corrupted data) - confirmations for this booking did not go
+        out from the client's own account. Same seam as T6's calendar
+        alerts (send_owner_alert()), with one asymmetry calendar doesn't
+        have: the credential needed to SEND this alert may be the same
+        corrupted one. EmailService already falls back to the system-level
+        SMTP_USER/SMTP_PASS (app.config.Settings) when the per-client
+        config is empty (see EmailService.__init__) - reused here as-is, so
+        the alert still goes out as long as a system-level SMTP account is
+        configured. If not, `.enabled` is False and there is no real
+        channel left to reach the owner through - logged as its own ERROR
+        rather than calling send_owner_alert() and trusting its MOCK-mode
+        `True` return, which would silently look like it worked."""
+        email_svc = get_email_service(client)
+        if not email_svc.enabled:
+            logger.error(
+                f"❌ [{client.client_id}] SMTP credentials corrupted AND no "
+                f"system-level SMTP fallback configured - owner cannot be "
+                f"notified by email. Manual intervention required."
+            )
+            return
+
+        owner_email = (client.contact or {}).get("email")
+        if not owner_email:
+            logger.warning(f"⚠️ [{client.client_id}] No owner contact email — cannot send credentials-corrupted alert")
+            return
+
+        language = (client.widget_config or {}).get("language", "ro")
+        lang = language if language == "en" else "ro"
+        body = get_message("OWNER_EMAIL_CREDENTIALS_CORRUPTED", lang)
+        subject = get_message("OWNER_EMAIL_CREDENTIALS_CORRUPTED_SUBJECT", lang).format(
+            business_name=client.business_name,
+        )
+        await email_svc.send_owner_alert(owner_email, subject, body)
+
+    async def _notify_owner_calendar_credentials_corrupted(self, client: Client) -> None:
+        """T8 (D50): the client's own google_token failed to decrypt (wrong
+        key or corrupted data), found by main.py's startup verification
+        check - not tied to a specific booking attempt (that case already
+        goes through _notify_owner_calendar_unavailable via T6.5's
+        CALENDAR_CANNOT_VERIFY path, which has appointment context this
+        doesn't). Same seam as every other owner alert here -
+        send_owner_alert() via the client's own (or system-fallback) SMTP,
+        with no special-casing: a broken Calendar token doesn't affect the
+        credential this alert is sent through."""
+        owner_email = (client.contact or {}).get("email")
+        if not owner_email:
+            logger.warning(f"⚠️ [{client.client_id}] No owner contact email — cannot send calendar-credentials-corrupted alert")
+            return
+
+        language = (client.widget_config or {}).get("language", "ro")
+        lang = language if language == "en" else "ro"
+        body = get_message("OWNER_CALENDAR_CREDENTIALS_CORRUPTED", lang)
+        subject = get_message("OWNER_CALENDAR_CREDENTIALS_CORRUPTED_SUBJECT", lang).format(
+            business_name=client.business_name,
+        )
         email_svc = get_email_service(client)
         await email_svc.send_owner_alert(owner_email, subject, body)
 
@@ -374,6 +500,17 @@ class AppointmentService:
         appointment.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
         await self.db.flush()
         return True
+
+    async def get_customer_appointments(self, client_id: str, email: str) -> List[Appointment]:
+        """T8.5 (D51): read-only counterpart to delete_customer_data(), for
+        GDPR export - same (client_id, customer_email) match, so export
+        returns exactly the rows erasure would remove."""
+        result = await self.db.execute(
+            select(Appointment).where(
+                and_(Appointment.client_id == client_id, Appointment.customer_email == email)
+            ).order_by(Appointment.appointment_date, Appointment.appointment_time)
+        )
+        return list(result.scalars().all())
 
     async def delete_customer_data(self, client_id: str, email: str) -> int:
         result = await self.db.execute(

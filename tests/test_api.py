@@ -243,9 +243,15 @@ class TestGDPREndpoints:
 
     @pytest.mark.api
     async def test_data_export(self, client: AsyncClient, sample_client: Client, sample_appointment: Appointment):
-        """Test GDPR data export"""
+        """T8.5 (D51): export is scoped to (client_id, email), matching
+        delete-customer's own shape. This test used to hit a URL with no
+        email at all and assert only that a whole-tenant export came back —
+        that shape was the exact defect T8.5 closes (a compliance request
+        for one person returned every customer's data). Updated to the new
+        URL and to assert the scoped response, including the new
+        `chat_sessions` key — not a weakened assertion, D6."""
         response = await client.get(
-            f"/gdpr/data-export/{sample_client.client_id}",
+            f"/gdpr/data-export/{sample_client.client_id}/{sample_appointment.customer_email}",
             headers={"X-Admin-Key": TEST_ADMIN_KEY}
         )
 
@@ -253,20 +259,25 @@ class TestGDPREndpoints:
         data = response.json()
         assert "client" in data
         assert "appointments" in data
+        assert "chat_sessions" in data
         assert "export_date" in data
+        assert data["appointments"][0]["appointment_id"] == sample_appointment.appointment_id
 
     @pytest.mark.api
     async def test_data_export_requires_auth(self, client: AsyncClient, sample_client: Client):
-        """Test GDPR data export requires admin key"""
-        response = await client.get(f"/gdpr/data-export/{sample_client.client_id}")
+        """T8.5 (D51): URL now takes an email segment, matching
+        delete-customer — a placeholder email keeps this test exercising
+        what it actually tests (the missing X-Admin-Key), rather than a URL
+        that no longer routes to anything at all."""
+        response = await client.get(f"/gdpr/data-export/{sample_client.client_id}/someone@example.com")
 
         assert response.status_code == 403
 
     @pytest.mark.api
     async def test_data_export_not_found(self, client: AsyncClient):
-        """Test data export for non-existent client"""
+        """T8.5 (D51): same URL-shape update as the two tests above."""
         response = await client.get(
-            "/gdpr/data-export/nonexistent",
+            "/gdpr/data-export/nonexistent/someone@example.com",
             headers={"X-Admin-Key": TEST_ADMIN_KEY}
         )
 

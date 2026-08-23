@@ -279,15 +279,19 @@ class TestSecurity:
 
     @pytest.mark.anyio
     async def test_gdpr_no_auth(self, test_client, demo_client_id):
-        """GDPR fără admin key trebuie să dea 403"""
-        r = await test_client.get(f"/gdpr/data-export/{demo_client_id}")
+        """GDPR fără admin key trebuie să dea 403.
+        T8.5 (D51): URL now takes an email segment, matching delete-customer
+        - a placeholder email keeps this exercising the missing-key case,
+        not a URL that no longer routes at all."""
+        r = await test_client.get(f"/gdpr/data-export/{demo_client_id}/someone@example.com")
         assert r.status_code == 403
 
     @pytest.mark.anyio
     async def test_gdpr_wrong_key(self, test_client, demo_client_id):
-        """GDPR cu key greșit trebuie să dea 403"""
+        """GDPR cu key greșit trebuie să dea 403.
+        T8.5 (D51): same URL-shape update as test_gdpr_no_auth above."""
         r = await test_client.get(
-            f"/gdpr/data-export/{demo_client_id}",
+            f"/gdpr/data-export/{demo_client_id}/someone@example.com",
             headers={"X-Admin-Key": "wrong-key-123"}
         )
         assert r.status_code == 403

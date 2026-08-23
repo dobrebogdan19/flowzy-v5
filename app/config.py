@@ -114,7 +114,11 @@ class Settings(BaseSettings):
     # ==========================================================================
     CORS_ORIGINS: str = ""  # Comma-separated list or "*" for all
     ADMIN_API_KEY: str = ""  # Required for GDPR and admin endpoints
-    
+
+    # T8 (D50): encrypts Client.google_token / Client.email_config at rest.
+    # Generate with: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+    CREDENTIAL_ENCRYPTION_KEY: str = ""
+
     @field_validator('OPENAI_API_KEY')
     @classmethod
     def validate_openai_key(cls, v):
@@ -122,6 +126,26 @@ class Settings(BaseSettings):
             raise ValueError("OPENAI_API_KEY is required!")
         if not v.startswith('sk-'):
             raise ValueError("Invalid OPENAI_API_KEY format")
+        return v
+
+    @field_validator('CREDENTIAL_ENCRYPTION_KEY')
+    @classmethod
+    def validate_credential_encryption_key(cls, v):
+        # T8 (D50): fail at startup, not lazily at the first decryption. A
+        # missing or malformed key crashes here, before any request is
+        # served or any DB row is touched - a service that boots fine and
+        # then can't read a single credential is worse than one that
+        # refuses to boot. A well-formed but WRONG key (rotated/rolled
+        # back) can't be caught by format alone - see main.py's
+        # _verify_credential_encryption(), which checks it against real
+        # stored data at startup.
+        if not v:
+            raise ValueError("CREDENTIAL_ENCRYPTION_KEY is required!")
+        from cryptography.fernet import Fernet
+        try:
+            Fernet(v.encode())
+        except Exception as e:
+            raise ValueError(f"CREDENTIAL_ENCRYPTION_KEY is not a valid Fernet key: {e}")
         return v
     
     @property

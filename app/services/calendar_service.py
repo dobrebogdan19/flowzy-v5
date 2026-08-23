@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from app.models import Client
 from app.config import get_settings
 from app.utils.logger import get_logger
+from app.utils.crypto import DECRYPTION_FAILED
 
 logger = get_logger(__name__)
 settings = get_settings()
@@ -196,8 +197,22 @@ class CalendarService:
 
         creds = None
 
+        # T8 (D50): the EncryptedText column returns this sentinel, not the
+        # real token, when the stored value was encrypted but couldn't be
+        # decrypted (wrong key or corrupted data). Checked explicitly so the
+        # log line below says why, directly - without this check the same
+        # outcome is still reached (json.loads()/pickle.loads() on the
+        # sentinel both raise, caught by the except below, creds stays
+        # None), just via two extra caught exceptions and a less specific
+        # message.
+        if self.client.google_token == DECRYPTION_FAILED:
+            logger.error(
+                f"❌ [{self.client_id}] Stored Google Calendar token could not "
+                f"be decrypted (wrong key or corrupted data) - treating as no "
+                f"valid credentials."
+            )
         # 1. Try DB-stored token first (hex-encoded pickle bytes)
-        if self.client.google_token:
+        elif self.client.google_token:
             try:
                 raw = self.client.google_token
                 try:
@@ -271,7 +286,7 @@ class CalendarService:
         except:
             return "+02:00"
     
-    async def get_busy_slots(self, date_str: str, calendar_id: str = 'primary') -> List[tuple]:
+    async def get_busy_slots(self, date_str: str, calendar_id: str = 'primary') -> Optional[List[tuple]]:
         """
         Get busy time ranges from calendar for a specific date.
 
@@ -280,20 +295,21 @@ class CalendarService:
             calendar_id: Google Calendar ID
 
         Returns:
-            List of (start_minutes, end_minutes) tuples (minutes since midnight)
+            List of (start_minutes, end_minutes) tuples (minutes since
+            midnight) — possibly empty, meaning the check ran and genuinely
+            found nothing booked. None if availability could not be
+            determined at all (no valid token, or the read itself failed) —
+            T6.5 (D49): distinct from [] on purpose. Before this, both cases
+            returned [], which get_available_slots() read as "nothing is
+            booked" and computed every working hour as free (D46's Shape A
+            Finding, left open at T6).
         """
         if not self.service:
-            # T6 (D46, addition 1): distinguishable from genuinely having no
-            # busy events — that path returns [] too, but logs nothing here.
-            # Not changed: what this returns. A dead/missing token still
-            # makes every slot read as available (a separate, larger
-            # availability-computation defect — see D46's Finding); this
-            # log line only makes the "why" visible, it does not fix that.
             logger.warning(
-                f"⚠️ [{self.client_id}] No valid calendar token — treating "
-                f"{date_str} as having zero busy events (not a real check)"
+                f"⚠️ [{self.client_id}] No valid calendar token — cannot "
+                f"determine busy events for {date_str}"
             )
-            return []
+            return None
 
         try:
             date_obj = datetime.strptime(date_str, '%Y-%m-%d')
@@ -329,22 +345,20 @@ class CalendarService:
             return busy_ranges
 
         except (HttpError, RefreshError, TransportError, TimeoutError) as e:
-            # T6 (D46): behaviour unchanged — still returns [] (genuinely no
-            # busy events and "the check itself failed" both fall back to
-            # this), but the category is now in the log line, where before
-            # both a real 500 and a timeout logged the identical generic text.
+            # T6.5 (D49): was `return []` — the read itself failed, which is
+            # "couldn't determine", not "determined and found nothing busy".
             category = categorize_calendar_failure(e)
             logger.error(
                 f"❌ [{self.client_id}] Calendar availability check failed "
                 f"({category}, {type(e).__name__}) for {date_str}: {e}"
             )
-            return []
+            return None
         except Exception as e:
             logger.error(f"❌ [{self.client_id}] Error checking calendar ({type(e).__name__}): {e}")
-            return []
+            return None
 
     async def get_available_slots(self, date_str: str, calendar_id: str = 'primary',
-                                   service_duration_minutes: int = None) -> List[str]:
+                                   service_duration_minutes: int = None) -> Optional[List[str]]:
         """
         Get available time slots for a specific date.
 
@@ -354,13 +368,18 @@ class CalendarService:
             service_duration_minutes: Duration of the service; overrides global slot_duration_minutes (FIX 2)
 
         Returns:
-            List of available times in HH:MM format, stepped by slot_duration_minutes
+            List of available times in HH:MM format, stepped by
+            slot_duration_minutes — possibly empty (a genuinely fully-booked
+            or closed day). None if get_busy_slots() could not determine
+            busy events at all (T6.5/D49) — never computed as "everything
+            free" in that case.
         """
         try:
             target_date = datetime.strptime(date_str, '%Y-%m-%d')
             weekday = target_date.weekday()
 
-            # Check if it's a working day
+            # Check if it's a working day — a determined fact from client.schedule,
+            # not a calendar read, so this stays [] (not None) either way.
             if weekday not in self.work_hours or self.work_hours[weekday] is None:
                 return []
 
@@ -370,6 +389,8 @@ class CalendarService:
             step = getattr(self.client, 'slot_duration_minutes', None) or 60
             busy_duration = service_duration_minutes or step
             busy_ranges = await self.get_busy_slots(date_str, calendar_id)
+            if busy_ranges is None:
+                return None
 
             available = []
             slot_start = start_h * 60
@@ -393,7 +414,7 @@ class CalendarService:
             return []
     
     async def get_next_available_days(self, num_days: int = 5,
-                                        service_duration_minutes: int = None) -> List[dict]:
+                                        service_duration_minutes: int = None) -> Optional[List[dict]]:
         """
         Get the next X days with available slots, starting from today (FIX 10).
         Today's past slots are filtered out.
@@ -402,7 +423,13 @@ class CalendarService:
             service_duration_minutes: Per-service duration for slot calculation (FIX 2)
 
         Returns:
-            List of dicts with date info and available slots
+            List of dicts with date info and available slots. None if
+            availability could not be determined for a day inside the
+            scanned window (T6.5/D49) — self.service is fixed for this
+            object's lifetime, so a dead token fails identically on every
+            date; the first None from get_available_slots() aborts the scan
+            rather than returning a partial list that looks complete. Not
+            cached — a dead token today may be a fixed one in 5 minutes.
         """
         # Cache per (client_id, num_days, duration) — avoids repeated sequential API calls
         # during the same conversation. Multiple collecting turns would otherwise each
@@ -434,6 +461,16 @@ class CalendarService:
                 date_str = current.strftime('%Y-%m-%d')
                 slots = await self.get_available_slots(date_str, service_duration_minutes=service_duration_minutes)
 
+                if slots is None:
+                    # T6.5 (D49): can't verify this date — don't return a
+                    # list that silently omits it (looks like "full") or
+                    # includes fabricated slots. Abort the whole scan.
+                    logger.warning(
+                        f"⚠️ [{self.client_id}] Availability undetermined for "
+                        f"{date_str} — aborting get_next_available_days"
+                    )
+                    return None
+
                 # For today, filter slots that are already in the past
                 if current.date() == now.date():
                     slots = [s for s in slots
@@ -454,9 +491,15 @@ class CalendarService:
         return available_days
 
     async def is_slot_available(self, date_str: str, time_str: str, calendar_id: str = 'primary',
-                                 service_duration_minutes: int = None) -> bool:
-        """Check if a specific slot is available (FIX 2: uses service_duration_minutes)"""
+                                 service_duration_minutes: int = None) -> Optional[bool]:
+        """Check if a specific slot is available (FIX 2: uses service_duration_minutes).
+
+        Returns None (T6.5/D49) if availability could not be determined —
+        callers must not treat that as either True or False; a booking
+        cannot be safely created into an unverified slot."""
         available = await self.get_available_slots(date_str, calendar_id, service_duration_minutes)
+        if available is None:
+            return None
         return time_str in available
     
     # T6 (D46): a @retry decorator used to live directly on this method, but

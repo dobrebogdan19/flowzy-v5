@@ -10,6 +10,7 @@ import json
 import secrets
 
 from app.database import Base
+from app.utils.crypto import EncryptedText, EncryptedJSON
 
 
 class Client(Base):
@@ -57,8 +58,8 @@ class Client(Base):
     widget_config = Column(JSON, default=dict)
     # Structure: {"primary_color": "#10b981", "bot_avatar": "🤖", ...}
     
-    # Email config for Professional+ (JSON - encrypted in production!)
-    email_config = Column(JSON, nullable=True)
+    # Email config for Professional+ (T8/D50: encrypted at rest - EncryptedJSON)
+    email_config = Column(EncryptedJSON, nullable=True)
     # Structure: {"smtp_user": "...", "smtp_pass": "...", ...}
     
     # Email template for Professional+ (JSON)
@@ -68,8 +69,8 @@ class Client(Base):
     # Knowledge base content
     knowledge_base = Column(Text, default="")
     
-    # Google Calendar token (encrypted in production!)
-    google_token = Column(Text, nullable=True)
+    # Google Calendar token (T8/D50: encrypted at rest - EncryptedText)
+    google_token = Column(EncryptedText, nullable=True)
     
     # Calendar config
     calendar_config = Column(JSON, nullable=True)
