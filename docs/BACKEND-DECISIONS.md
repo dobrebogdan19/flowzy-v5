@@ -3468,6 +3468,440 @@ genuine verbatim one at that point.
 
 ---
 
+## D53 — FIX-A: widen booking-flow entry for an ambiguous service prefix (Layer 1) and add a real output guard against GPT confirming a phantom booking (Layer 2)
+
+**Decided.** Two independent, both-required fixes for the real manual-testing
+transcript where a customer typed "consult" (and, separately, "consultation")
+and GPT replied with a full booking confirmation — no appointment row, no
+calendar event, no email.
+
+**Root cause — verified directly against `demo_professional_ro`'s real
+11-service table, not assumed, and it is NOT what the task brief suspected.**
+The brief's hypothesis was `find_fuzzy_service_guess()`'s edit-distance cap
+(2 characters). That function is never even reached: it only runs inside the
+already-entered collecting-phase SC4 block. The actual break is one phase
+earlier, at idle-phase entry (`chat.py`'s `if _intent or _detected_service:`
+check). `_detected_service` comes from `find_service_in_message()`, a
+single-value API built on `find_service_candidates()`'s prefix pass — "consult"
+prefix-matches BOTH `"consultatie"` and `"consultatie de urgenta"`, so the
+single-value lookup collapses that ambiguity to `None`. `is_booking_intent()`
+doesn't fire on a bare service fragment either (no keyword substring). With
+both signals `False`/`None`, the FSM was never entered at all, and the turn
+fell straight to the idle GPT path. Verified with the real functions against
+the real config dict (not reasoned about in the abstract):
+```
+find_service_candidates("consult", demo_professional_ro_services) ->
+    ["consultatie de urgenta", "consultatie"]   # 2 candidates
+find_service_in_message("consult", ...) -> None                    # collapsed
+is_booking_intent("consult", "ro") -> False
+```
+Also checked directly, per the task's own explicit question: does the
+idle-phase system prompt describe the booking-confirmation process to GPT?
+**No** — Session 51 (FIX-MANUAL-1, D52) already added an anti-invention
+constraint there (`_build_booking_instruction()`'s
+`phase not in ("collecting", "scheduling")` branch); it only says "don't
+invent, ask what service they want." GPT hallucinated the confirmation
+anyway, despite that instruction — which is exactly D23's point restated:
+instructing GPT away from a behavior is never sufficient on its own. Layer 2
+is not optional scaffolding around Layer 1; it is the actual backstop.
+
+**Layer 1.** `chat.py`'s idle-entry block: when `is_booking_intent()` is
+`False` and the single-value `find_service_in_message()` lookup comes back
+empty, additionally call `find_service_candidates()`. 2+ candidates now
+enters `collecting` phase with `pending_disambiguation` set and returns the
+existing `AMBIGUOUS_SERVICE` message — the exact mechanism the
+collecting-phase SC4 block already uses for the identical ambiguity
+(T0.6e/D24, T3a.5/D33, T3c.5/D36), just reached one phase earlier. Zero new
+mechanism, zero GPT calls (D5). A single-candidate prefix match (e.g.
+"extrac" → `"extractie simpla"` alone) is untouched — Layer 1 only changes
+the 2+-candidate case, which used to silently fail to enter at all. The
+customer's next reply, if it matches neither candidate, is resolved by the
+SAME pre-existing `pending_disambiguation` block (`chat.py`, the "no match →
+clear and fall through" escape hatch T0.6e built) — since Layer 1 sets the
+identical state shape (`phase`, `pending_disambiguation`, `awaiting_field`)
+the collecting-phase-triggered case already used, the escape hatch applies
+unchanged; verified directly with a harness test
+(`test_no_match_after_idle_triggered_ambiguity_clears_and_falls_through`),
+not just by reasoning that it should.
+
+**Why not raise the fuzzy-tier threshold instead.** The task brief itself
+argued this and it holds regardless of the corrected root cause: raising
+`find_fuzzy_service_guess()`'s edit-distance cap would make short service
+names match almost anything, and D36's own per-length scaling exists
+specifically to prevent that. Prefix matching ("consult" is a literal prefix
+of "consultatie") is a strictly narrower, already-proven mechanism
+(`find_service_candidates()`'s Pass 2) — Layer 1 reuses it rather than
+touching the fuzzy tier at all.
+
+**Layer 2.** A new detector, `contains_booking_confirmation_language()`
+(`app/services/ai_service.py`), structured exactly like D42's
+`_ADVICE_REQUEST_PHRASES` — a dict per language, diacritics-stripped RO
+phrases plus English equivalents, checked together regardless of the
+client's configured language (same convention `is_professional_advice_request()`
+uses, since GPT's own reply language isn't guaranteed to match). Full list
+used:
+```
+ro: "va rezerv", "am rezervat", "programarea este", "v-am programat",
+    "va asteptam la", "veti primi un email", "am notat programarea"
+en: "i'll book you", "i will book you", "i'm booking you",
+    "i've booked", "i have booked", "your appointment is",
+    "i've scheduled you", "i have scheduled you",
+    "we'll see you at", "we will see you at",
+    "you will receive a confirmation email", "you'll receive a confirmation email",
+    "i've noted your appointment", "i have noted your booking"
+```
+Applied via `_apply_confirmation_guard()` (`chat.py`) at **all three**
+`ai_service.chat()` call sites in that file (SC2Q's scheduling-phase
+question escalation, the collecting-phase `QUESTION(other)` escalation, and
+the general/idle path) — exhaustive by grep
+(`grep -n "ai_service.chat(" app/routers/chat.py`), not assumed to be three
+because that's how many were found by reading; a structural test
+(`test_every_ai_service_chat_call_site_is_guarded`) now pins the invariant
+itself (compares the count of real call sites against the count of guard
+calls, both found by source inspection) so a future fourth call site added
+without a paired guard call fails immediately, independent of line numbers.
+
+**Placement — why GPT output only, never the final response string.** The
+guard is applied to `ai_response`/`_sc2q_answer`/`_q_answer` immediately on
+return from `ai_service.chat()`, never to a Python-templated FSM message.
+This is load-bearing, not a stylistic choice: `FINAL_CONFIRMATION`'s own
+approved wording is `"Vă rezerv {service} {day} la {time}, pe numele
+{name}. Confirm?"` — it contains `"Vă rezerv"`, one of the guard's own
+trigger phrases, and `test_t07_defects.py`'s existing
+`TestD5ZeroGptCallsPreserved` pins exactly that text
+(`assert "vă rezerv" in confirm_data["message"].lower()`). A guard scoped to
+the final outgoing string would have blocked a real, correct confirmation.
+Scoping to genuine GPT output — never to Python's own template output — is
+what makes "catch GPT's hallucination" and "never touch a real FSM
+confirmation" simultaneously true, and both are proven directly:
+`test_idle_path_guard_catches_hallucinated_confirmation` /
+`test_collecting_phase_question_escalation_guard_fires` /
+`test_scheduling_phase_sc2q_escalation_guard_fires` for the first,
+`test_guard_does_not_fire_on_a_real_fsm_confirmation` (which monkeypatches
+`AIService.chat` to raise, same technique `TestD5ZeroGptCallsPreserved`
+uses, so a booking that touched GPT at all would fail the test outright) for
+the second.
+
+**"A booking really happened" is a real fact, not an inference.** A single
+request-scoped local, `_appointment_created_this_turn`, starts `False` at
+the top of `chat()` and is set `True` in exactly one place — immediately
+after `AppointmentService.create_appointment()` succeeds inside the
+SC-CONFIRM block — and that block returns immediately on success, before
+any of the three GPT call sites can run in the same request. The guard
+reads this real variable, not `booking_state.get("phase")` and not
+`"[PROGRAMARE:" in ai_response` (the old block's signal — see below). Two
+things prove this is a genuine fact-check and not a disguised phase check:
+(1) a direct unit-test suite
+(`tests/test_d53_confirmation_guard_unit.py`) sweeps every real phase value
+with `appointment_created=True` and confirms the guard never fires,
+regardless of phase; (2) the flag is read, not hardcoded — a future code
+path that legitimately creates a booking before calling GPT and correctly
+sets the same flag stays un-blocked, by construction, without touching the
+guard itself.
+
+**Removed, not left alongside.** A dead `# FIX A: False confirmation
+blocker` block already existed in `chat.py` (~50 lines, at the general/idle
+call site only) before this session. It only ever ran when
+`booking_state.get("phase") in ("scheduling", "collecting")` — never
+`"idle"`, which is exactly the phase both real transcripts stayed in — and
+used `"[PROGRAMARE:" not in ai_response` as its "was this real" signal, a
+text inference rather than a fact. It also covered only one of the three
+`ai_service.chat()` call sites; the other two had zero false-confirmation
+protection of any kind before this session. Two mechanisms for the same job,
+one of which silently never ran, is how the idle-phase gap went unnoticed
+for as long as it did — removed entirely rather than kept alongside the new
+guard, per direct instruction. No existing test pinned its specific
+(phase-tailored) fallback text, so removal is not a regression to argue
+around (D6).
+
+**Redirect wording.** Approved, fixed, not phase/field-tailored (unlike the
+old dead block's per-field re-ask):
+```
+ro: "Vă pot programa acum. Pentru ce serviciu doriți programare?"
+en: "I can book that for you. Which service would you like?"
+```
+Added as `BOOKING_CONFIRMATION_GUARD_REDIRECT` in `app/messages.py`, not a
+literal in `chat.py`.
+
+**Logging.** Every guard hit logs at ERROR (`logger.error`, tag
+`[D53-GUARD]`) with `client_id`, `session_id`, `phase`, and a 200-char
+snippet of the blocked reply — enough to find the conversation without
+reproducing customer message content beyond what's already routed through
+GPT.
+
+**Why.** D23 already established that instructing GPT away from a
+hallucination is never sufficient alone — this transcript is a second, live
+proof of exactly that, this time against an anti-invention instruction that
+already existed. A guard that only covers the one call site someone happened
+to be looking at is not a guard; the grep-verified three-site coverage plus
+the structural test are what make "not only the GPT path" an enforced
+invariant instead of a one-time claim.
+
+**Rejected.** Raising `find_fuzzy_service_guess()`'s edit-distance threshold
+(see above — D36's own per-length scaling exists to prevent exactly this).
+Building English-name mapping for service names on a Romanian-configured
+client, to make "consultation" itself enter the FSM — explicitly out of
+scope per the task ("Dobre has judged this an edge case not worth the
+complexity"); Layer 2 covers the consequence without it, proven by
+`test_idle_path_guard_catches_hallucinated_confirmation` (no Layer 1 help
+for that input at all). Keeping the old "FIX A" block alongside the new
+guard, gated to non-idle phases as a belt-and-suspenders — rejected: it
+would have meant two divergent redirect texts reachable depending on phase,
+and the old block's own gap (idle phase, tag-presence signal) is what this
+task exists to close, not preserve in a corner.
+
+**Consequence.** `TestD5ZeroGptCallsPreserved` re-verified passing, then
+traced by hand across all 8 turns (see BACKEND-STATE.md, this session's log
+entry, for the full per-turn trace): turn 1 has explicit intent
+(`is_booking_intent("vreau o programare")` is `True`), so Layer 1's new
+branch — gated on `not _intent` — never executes for it, structurally, not
+by luck; turns 2-8 are all collecting/scheduling-phase and never touch
+`chat.py`'s idle block at all. None of the 8 turns reaches any of the three
+`ai_service.chat()` call sites (confirmed by the test's own
+`AIService.chat` = raise-on-call monkeypatch still passing), so Layer 2 is
+equally inert for the whole test. Both layers are provably no-ops for this
+scenario, not merely untriggered in practice.
+
+**Revisit if.** A future transcript shows a customer naming a service in a
+form neither prefix-matches nor fuzzy-matches at all (a genuine synonym, not
+a misspelling or truncation) — Layer 1 doesn't help there by design; Layer 2
+remains the backstop. A third client language is added — both the Layer 2
+phrase table and D42's advice-phrase table are one dict entry away, per
+their shared structure.
+
+---
+
+## D55 — FIX-C: name capitalization fixed at every live customer-facing render site, not just the widget confirmation; dead/unreachable duplicates left alone
+
+**Decided.** The task named one defect (`demo_professional_ro`'s widget
+`confirmation_message` showing "Gata, valentin" lowercase) but instructed
+"capitalize the customer's name wherever it is rendered to the customer" —
+an audit, not a single-site patch. The audit found the customer's typed name
+rendered raw (no capitalization) at five places in the codebase. Three are
+live in the real HTTP booking flow and were fixed with a new
+`app.utils.text.capitalize_name()` helper (capitalizes the first letter of
+each space-separated word, leaves the rest of each word as typed — display
+only, nothing stored is rewritten):
+  - `chat.py`'s widget `confirmation_message` template render (the named
+    defect).
+  - `ai_service.build_final_confirmation_message()` (FINAL_CONFIRMATION),
+    live at five `chat.py` call sites (SC2, SC2Q, SC3, both email-correction
+    reconfirm sites).
+  - `email_service.py`'s confirmation-email body — both the client's own
+    `email_template.body` substitution and the hardcoded default template
+    (`send_confirmation()`, live from `appointment_service.create_appointment()`).
+
+Two more sites render the name but were left untouched, and are reported
+here rather than silently fixed:
+  - `ai_service.generate_booking_message()`'s `phase == "scheduling"`
+    branch (lines ~1271-1278) — a hardcoded duplicate of FINAL_CONFIRMATION's
+    wording, unreachable from any real HTTP request (chat.py has two
+    dedicated `scheduling`-phase short-circuits, covering both the
+    `_rejected_time` and non-`_rejected_time` cases, that always return
+    before the classifier block that would call this function with
+    `phase == "scheduling"` — verified by tracing every branch between
+    them, not assumed). It IS exercised directly by
+    `test_collected_hint.py::test_final_confirmation_ro/en`, which is why it
+    surfaced at all. Left alone rather than capitalized in place — it never
+    renders to an actual customer, and touching it would be fixing a
+    duplicate that D53's own write-up already flagged as a consolidation
+    candidate, not this task's defect.
+  - `email_service.py::send_reminder()` — same raw-name pattern, but the
+    function has no caller anywhere in `app/` and no scheduler wires it up
+    (confirmed by grep — the only hits are its own definition and doc
+    mentions of a reminder feature that was never built). Not customer-facing
+    today because it never runs.
+  - Two further sites were checked and are **not** customer-facing at all,
+    so were excluded from the audit's "render to the customer" scope
+    entirely: `ai_service._build_system_prompt()`'s own `confirmation_message`
+    substitution (computed at lines ~2263-2282, then never read by either the
+    STARTER or PROFESSIONAL branch that follows — dead code, unrelated to
+    this task's fix), and `calendar_service.py`'s event title/description
+    (`Client: {name}`) — written to the business owner's own Google Calendar,
+    with no attendee invite sent to the customer.
+
+Deliberately NOT capitalized at storage time (`booking_state["name"]` /
+`Appointment.customer_name`): nine test files assert exact `customer_name`
+values end to end; a storage-time rewrite risks silently changing what's
+asserted there for no requirement this task actually has (the defect was
+about what the customer *reads*, not what's stored). Display-time fixes at
+each render site avoid that blast radius entirely.
+
+**Why.** "Wherever it is rendered to the customer" is broader than the one
+named defect, and the confirmation email is unambiguously something the
+customer reads — arguably more so than the chat window, since it's the
+record they keep. Fixing only the widget template would have left the same
+bug live in the email a moment later in the same booking. The two
+unreachable sites are reported, not fixed, because they cost nothing to a
+real customer today and fixing dead code inflates the diff without
+protecting anyone — but leaving them unmentioned would have hidden a
+findable wording-drift risk (if `generate_booking_message()`'s scheduling
+branch is ever wired back up, or D-approval later changes "Confirm?" to
+"Confirmați?", this duplicate needs updating too, and now there's a written
+trail pointing at it).
+
+**Rejected.** Capitalizing at extraction/storage time
+(`ai_service.extract_all_fields()`'s `found["name"] = candidate`) — would
+have fixed every render site in one line, but changes `Appointment.
+customer_name` in the database, which nine test files pin by exact value;
+a much larger, riskier diff than the task's actual defect required.
+Capitalizing the two unreachable/dead sites anyway "for consistency" —
+would touch code with zero real-world effect and no test coverage
+requirement, against CLAUDE.md's own instruction not to touch unrelated
+code.
+
+**Revisit if.** `generate_booking_message()`'s scheduling-phase branch is
+ever wired back into the live `chat.py` flow (it would need the same
+`capitalize_name()` fix as `build_final_confirmation_message()` at that
+point). A reminder-email scheduler is built for `send_reminder()` (same).
+`_build_system_prompt()`'s dead `confirmation_message` computation
+(lines ~2263-2282) is a separate, pre-existing dead-code Finding worth its
+own small cleanup task — not folded into this one since it was never a
+customer-facing render to begin with.
+
+**Addendum (same session, round 2) — approved wording applied; two keys
+stayed blocked on a real placeholder gap, not deferred by choice.** Dobre
+approved all seven `app/messages.py` keys' rewrite plus FINAL_CONFIRMATION's
+"Confirm?" → "Confirmați?". Five keys and the "Confirmați?" change were
+applied verbatim (RO supplied, EN mirrored) — including to the
+`generate_booking_message()` scheduling-phase duplicate this decision's own
+main body flagged as a wording-drift risk, closing that specific risk while
+it was still open. Two keys — APPOINTMENT_CREATE_EXCEPTION and
+SCHEDULE_INFO_NO_DATA — were held back: Dobre's supplied text for both adds
+a `{phone}` placeholder that neither key's live call site currently
+`.format()`s in (`chat.py:1157`, `chat.py:1450`/`2009` all call
+`get_message(key, lang)` with zero format arguments today). Applying the
+text as-is would leak a literal `"{phone}"` into what a customer reads —
+worse than staying informal. This round's own task instruction was explicit
+("report the mismatch and stop rather than dropping a placeholder"), so
+both keys were left exactly as they were, reported in
+`docs/BACKEND-STATE.md`'s Session 55 entry and in
+`tests/test_manual1_defect4_invalid_email.py`'s now-shrunk canary test,
+rather than either silently dropping `{phone}` from the approved copy or
+unilaterally wiring the call sites to supply it (a code-flow decision, not
+just a wording one, that wasn't explicitly authorized this round either).
+
+The confirmation email fix (`demo_professional_ro`'s `email_template.body`)
+extends this decision's own reasoning one channel over: it's a render site
+found during the original audit (noted then as a Finding, out of scope
+because the client-config restriction named only `confirmation_message`),
+fixed once that restriction was explicitly lifted for this one field this
+round. Every other client's `email_template` was checked for the same
+defect and found already formal or not RO — `demo_professional_ro` was the
+only informal one, so no other config needed the same fix.
+
+**Addendum 2 (same session, round 3) — the last two keys closed out.** Dobre
+approved wiring `phone` into all three blocked call sites (`chat.py:1157`,
+`1451`, `2011`) rather than supplying phone-free text, matching the exact
+pattern every other `{phone}`-rendering site already uses:
+`(client.contact or {}).get("phone", "")`, then `.format(phone=...)`. Both
+keys now carry the approved text verbatim. Proven with a dedicated harness
+file (`tests/harness/test_fix_c_phone_placeholder_wiring.py`) that neither
+key ever renders a literal `"{phone}"` — with a phone configured, and
+without one. Reported behavior with no phone configured (asked for
+explicitly, not assumed to be fine): the sentence degrades to a trailing
+empty value before the final period (e.g. "...sunați la ."), never a crash
+and never the literal placeholder token — the same shape every other
+`{phone}` site already produces when a client has no phone on file, so this
+is pre-existing behavior extended to two more keys, not a new failure mode
+introduced by this fix.
+
+---
+
+## D56 — FIX-D: the greeting instruction (and the emoji allowance riding along with it) had no idea what turn it was on
+
+**Decided.** Real transcripts showed GPT re-greeting and re-introducing
+itself at messages 3, 5, and 7 of the same conversation, and using its "max
+2 emoji" allowance on every reply, not just the opening. Root cause,
+verified by reading `build_system_prompt()` directly rather than assumed:
+the prompt handed GPT the **literal, quoted greeting template text** every
+single turn ('Template salutare: "Bună ziua! ..."'), paired with an
+instruction to use it whenever the conversation looks like it should open
+warmly ('Salutări (...): răspunde prietenos ... folosind acest template').
+The only thing telling GPT NOT to do this was one static, generic line
+present on every turn regardless of position ("Mesajul de bun-venit a fost
+deja afișat. NU te prezenta din nou.") — never reinforced, never made more
+specific or more forceful on turn 3 than on turn 1, and directly undercut a
+few lines later by the literal template text sitting right there to copy.
+`chat_history` (whether this is the first message of the conversation or
+not) was available at all three `build_system_prompt()` call sites in
+`chat.py` and used by none of them for this — the function had no way to
+know it wasn't turn 1.
+
+Fix: a new `is_first_turn` parameter (`not chat_history`, computed once per
+call site — `chat_history` was already in scope everywhere it's needed).
+On the first turn, nothing changes (greeting template still shown, up to 2
+emoji still allowed — a customer's own opening "salut" still needs GPT to
+have the real template to answer with). On any later turn: the greeting
+template text is not shown to GPT at all (nothing left to copy), replaced
+with an explicit, unconditional "the conversation is already in progress,
+do not greet or introduce yourself again, no matter what the user writes" —
+and emoji drop from "max 2" to "none", per Dobre's own stated preference
+("one in the opening is fine, every message is noise"). The existing static
+"don't introduce yourself again" line is left in place, not removed — the
+new instruction is additive reinforcement at the exact place the old one
+was evidently not enough, not a replacement for it.
+
+**The emoji fix shares this exact cause, not a separate one.** "Max 2
+emoji" was never scoped to the opening message specifically — it applied
+uniformly to every GPT-authored reply because, like the greeting
+instruction, nothing in the prompt distinguished turn 1 from turn 7. Same
+mechanism, same fix, applied via the same `is_first_turn` branch.
+
+**The booking re-offer does NOT share this cause — a separate, content gap
+in D20's own instruction, fixed separately.** A third transcript defect: a
+price question answered mid-booking, followed by GPT re-offering to start a
+booking that was already in progress ("Vă pot ajuta cu o programare? Pe ce
+adresă de email...", even asking for the next field itself). D20's
+`answering_question=True` prompt already forbids GPT from asking for the
+next field itself — and that half of the transcript's own defect was
+already covered — but never said anything about re-offering to START a
+booking, a different overreach entirely. This isn't a turn-position problem
+(it's just as wrong on the very first mid-booking question as the
+seventh) — it's a content gap in the instruction's own scope. Fixed by
+adding an explicit sentence to `_build_booking_instruction()`'s
+`answering_question=True` branch: "A booking is already in progress — do
+NOT offer to book an appointment or ask if they would like one, they
+already do." Applied unconditionally (not gated on `is_first_turn`),
+because the defect it targets isn't turn-position-dependent.
+
+**Why.** A single generic, always-present instruction ("don't introduce
+yourself again") had already been tried and evidently doesn't reliably
+override a more specific, more salient instruction three lines later that
+hands GPT the exact text to reproduce. Removing the bait (the literal
+greeting text) on later turns, rather than just repeating the prohibition
+more emphatically, addresses the actual mechanism: GPT can't copy text it
+was never shown. The emoji allowance is folded into the same conditional
+because it's the same defect class (a first-turn-only rule applied
+turn-agnostically) — a second `is_first_turn` check for one line would have
+been a needless second mechanism for an identical problem.
+
+**Rejected.** A pure prompt-wording fix that keeps the greeting template
+visible on every turn but adds a stronger "unless this is a later turn"
+caveat around it — rejected because it keeps the bait in the prompt and
+relies entirely on GPT correctly applying a conditional it has already
+failed to apply once (the existing "don't introduce yourself again" line is
+exactly this kind of caveat, and it wasn't enough). Folding the booking
+re-offer fix into the `is_first_turn` mechanism too, on the theory that
+"any prompt problem gets the same treatment" — rejected because the
+transcript evidence doesn't support a turn-position cause there; gating an
+unrelated fix behind `is_first_turn` would have left it silently inactive
+on the very first mid-booking question, which is exactly where the real
+transcript showed it happening.
+
+**Revisit if.** A future transcript shows GPT still re-greeting on a later
+turn despite `is_first_turn=False` correctly reaching `build_system_prompt()`
+— would mean GPT is inferring a greeting from context elsewhere in the
+prompt (the knowledge base, the tone examples) rather than the removed
+template text, a different mechanism needing its own investigation. A
+"welcome back" or session-resumption feature is ever built (a customer
+returning after the 30-minute session TTL expires) — `is_first_turn` as
+defined here (`not chat_history`, i.e. "not the first message of this
+session") would need to be reconsidered against "first message since the
+customer was last active," a different question.
+
+---
+
 ## Template
 
 ```

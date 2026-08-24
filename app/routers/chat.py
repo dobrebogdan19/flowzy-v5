@@ -43,13 +43,14 @@ from app.services.ai_service import (
     build_final_confirmation_message, _parse_hhmm, is_medical_advice_request,
     match_disambiguation_reply, is_structurally_invalid_name, is_greeting_message,
     is_health_vertical, is_professional_advice_request, _is_email_change_intent,
-    gpt_reply_already_asks_field,
+    gpt_reply_already_asks_field, contains_booking_confirmation_language,
 )
 from app.messages import get_message
 from app.auth import validate_client_id_shape
 
 
 from app.utils.logger import get_logger, LogContext
+from app.utils.text import capitalize_name
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/api", tags=["chat"])
@@ -67,6 +68,43 @@ class ChatResponse(BaseModel):
     bot_name: str
     appointment_created: bool = False
     appointment_details: Optional[dict] = None
+
+
+def _apply_confirmation_guard(
+    reply_text: str, language: str, appointment_created: bool,
+    client_id: str, session_id: str, phase: Optional[str],
+) -> str:
+    """
+    D53 (FIX-A), Layer 2: the last line of defense against GPT confirming a
+    booking that never happened. Call this on GPT's raw reply at EVERY
+    ai_service.chat() call site in this file, immediately on return —
+    before that text is combined with anything else or saved/returned.
+    Never call it against a Python-templated FSM message: FINAL_CONFIRMATION's
+    own approved wording contains "Vă rezerv", one of the trigger phrases
+    ai_service.contains_booking_confirmation_language() checks for, so
+    running this against a final response string would block a real
+    confirmation, not just a hallucinated one.
+
+    `appointment_created` must be the real fact for this request — whether
+    AppointmentService.create_appointment() actually succeeded earlier on
+    this control-flow path — never inferred from phase or from the reply
+    text itself (see D53). Every call site in this file passes
+    `_appointment_created_this_turn`, a single local flag set True only at
+    the one place an appointment is actually created (SC-CONFIRM); since
+    that block returns immediately on success, the flag is structurally
+    always False by the time any of the three GPT call sites run today —
+    but the guard reads the real variable rather than assuming that, so a
+    future code path that legitimately creates a booking before calling GPT
+    stays correctly un-blocked as long as it sets the same flag.
+    """
+    if appointment_created or not contains_booking_confirmation_language(reply_text):
+        return reply_text
+    logger.error(
+        f"[D53-GUARD] GPT attempted a false booking confirmation — blocked. "
+        f"client_id={client_id} session_id={session_id} phase={phase!r} "
+        f"reply={reply_text[:200]!r}"
+    )
+    return get_message("BOOKING_CONFIRMATION_GUARD_REDIRECT", "en" if language == "en" else "ro")
 
 
 async def cleanup_expired_sessions():
@@ -97,6 +135,12 @@ async def chat(
     _shape: str = Depends(validate_client_id_shape),
 ):
     with LogContext(client_id=client_id, endpoint="/chat"):
+        # D53 (FIX-A) Layer 2: real, request-scoped fact — set True only at
+        # the one place an appointment is actually created (SC-CONFIRM,
+        # below). Read by _apply_confirmation_guard() at every GPT call
+        # site; never inferred from phase or from a reply's own text.
+        _appointment_created_this_turn = False
+
         client_svc = ClientService(db)
         client = await client_svc.get_active_client(client_id)
 
@@ -390,6 +434,7 @@ async def chat(
                     # Check 2: user mentions a known service (implicit booking intent)
                     # Guard: info questions ("cât costă", "price", etc.) are NOT booking intents
                     _detected_service: Optional[str] = None
+                    _detected_candidates: list = []
                     if not _intent:
                         _info_keywords = [
                             "cât costă", "cat costa", "preț", "pret", "durează", "dureaza",
@@ -403,6 +448,25 @@ async def chat(
                             from app.services.ai_service import find_service_in_message as _fsim
                             _detected_service = _fsim(msg, client.service_durations, client.knowledge_base or "")
                             _diag(f"[INTENT] find_service_in_message({repr(msg[:60])!r}) → {_detected_service!r}")
+                            # D53 Layer 1: a bare prefix like "consult" or
+                            # "detart" matches 2+ real services ("consultatie"
+                            # AND "consultatie de urgenta") — find_service_in_message()
+                            # is a single-value API and collapses that ambiguity
+                            # to None, which used to mean the FSM was never
+                            # entered at all: is_booking_intent() alone doesn't
+                            # fire on a bare service fragment either, so the
+                            # turn fell all the way through to the idle GPT
+                            # path with nothing to stop it inventing a
+                            # confirmation (real manual-testing transcript,
+                            # D53). Recover the candidate set directly when the
+                            # single-value lookup came back empty, so an
+                            # ambiguous prefix still enters the FSM and asks
+                            # which — never silently drops to idle.
+                            if not _detected_service:
+                                _detected_candidates = find_service_candidates(
+                                    msg, client.service_durations, client.knowledge_base or ""
+                                )
+                                _diag(f"[INTENT] find_service_candidates({repr(msg[:60])!r}) → {_detected_candidates!r}")
 
                     if _intent or _detected_service:
                         booking_state = dict(DEFAULT_BOOKING_STATE)
@@ -453,6 +517,36 @@ async def chat(
                                 logger.warning(f"[booking] Calendar fetch (idle→collecting) ({category}, {type(e).__name__}): {e}")
                                 _diag(f"[SLOTS] ERROR fetching calendar (idle→collecting) ({category}): {e}")
                                 available_days = []
+
+                    elif len(_detected_candidates) >= 2:
+                        # D53 Layer 1: 2+ services share this prefix ("consult"
+                        # → consultatie / consultatie de urgenta). Same
+                        # AMBIGUOUS_SERVICE mechanism the collecting-phase SC4
+                        # block already uses for this exact situation
+                        # (T0.6e/D24, T3a.5/D33) — just entered one phase
+                        # earlier, from idle, instead of falling through to
+                        # GPT with nothing telling it a booking was even
+                        # requested. The customer's next reply is resolved by
+                        # the same pre-existing pending_disambiguation block
+                        # (chat.py's own T0.6e "no match → clear and fall
+                        # through" escape hatch included — this sets the
+                        # identical state shape, not a new one). Zero GPT
+                        # calls (D5).
+                        booking_state = dict(DEFAULT_BOOKING_STATE)
+                        booking_state["phase"] = "collecting"
+                        booking_state["pending_disambiguation"] = _detected_candidates
+                        booking_state["awaiting_field"] = "service"
+                        _idle_amb_lang = "en" if language == "en" else "ro"
+                        _idle_amb_head = ", ".join(_detected_candidates[:-1])
+                        _idle_amb_msg = get_message("AMBIGUOUS_SERVICE", _idle_amb_lang).format(
+                            a=_idle_amb_head, b=_detected_candidates[-1]
+                        )
+                        _idle_amb_clean = {k: v for k, v in booking_state.items() if not k.startswith("_")}
+                        await session_svc.save_messages(session_id, request.message, _idle_amb_msg, booking_state=_idle_amb_clean)
+                        await usage_svc.increment_messages(client_id)
+                        await client_svc.update_last_activity(client_id)
+                        _diag(f"[INTENT-AMBIGUOUS] {_detected_candidates!r} → Python msg, NO GPT")
+                        return ChatResponse(success=True, message=_idle_amb_msg, session_id=session_id, bot_name=client.bot_name)
 
                 # COLLECTING → extract all fields from message
                 extracted = {}
@@ -913,7 +1007,8 @@ async def chat(
         system_prompt = ai_service.build_system_prompt(
             client,
             booking_state if is_professional else None,
-            available_days if is_professional else None
+            available_days if is_professional else None,
+            is_first_turn=not chat_history,
         )
 
         if is_professional:
@@ -1060,14 +1155,15 @@ async def chat(
             except Exception as e:
                 logger.error(f"[SC-CONFIRM] EXCEPTION in create_appointment: {e}", exc_info=True)
                 _appointment = None
-                _apt_msg = get_message("APPOINTMENT_CREATE_EXCEPTION", language if language == "en" else "ro")
+                _ace_phone = (client.contact or {}).get("phone", "")
+                _apt_msg = get_message("APPOINTMENT_CREATE_EXCEPTION", language if language == "en" else "ro").format(phone=_ace_phone)
             if _appointment:
                 _ab_is_en = language == "en"
                 _ab_lang = "en" if _ab_is_en else "ro"
                 _svc = booking_state.get("service", "")
                 _dn  = _day_phrase_from_state(booking_state, available_days, _ab_is_en, capitalize=False)
                 _tv  = booking_state.get("time", "")
-                _nm  = booking_state.get("name", "")
+                _nm  = capitalize_name(booking_state.get("name", ""))
                 _em  = booking_state.get("email", "")
                 _phone = (client.contact or {}).get("phone", "")
 
@@ -1100,6 +1196,7 @@ async def chat(
                         ).format(phone=_phone)
 
                 _apt_details = _appointment.to_dict()
+                _appointment_created_this_turn = True  # D53 Layer 2: the real fact
                 booking_state = dict(DEFAULT_BOOKING_STATE)
                 booking_state["phase"] = "done"
 
@@ -1350,13 +1447,15 @@ async def chat(
                         _sc2q_answer = get_message("SERVICES_LIST", _sc2q_lang).format(services=_sc2q_svc_str)
                     elif _sc2q_topic == "schedule":
                         _sc2q_summary = _build_schedule_summary(client.schedule, language == "en")
+                        _sc2q_phone = (client.contact or {}).get("phone", "")
                         _sc2q_answer = (
                             get_message("SCHEDULE_INFO", _sc2q_lang).format(schedule_summary=_sc2q_summary)
-                            if _sc2q_summary else get_message("SCHEDULE_INFO_NO_DATA", _sc2q_lang)
+                            if _sc2q_summary else get_message("SCHEDULE_INFO_NO_DATA", _sc2q_lang).format(phone=_sc2q_phone)
                         )
                     else:
                         _sc2q_system_prompt = ai_service.build_system_prompt(
                             client, booking_state, available_days, answering_question=True,
+                            is_first_turn=not chat_history,
                         )
                         _sc2q_messages = [{"role": "system", "content": _sc2q_system_prompt}]
                         for m in chat_history[-20:]:
@@ -1368,6 +1467,10 @@ async def chat(
                                 max_tokens=client.token_limit,
                                 client_id=client_id,
                                 language=language,
+                            )
+                            _sc2q_answer = _apply_confirmation_guard(
+                                _sc2q_answer, language, _appointment_created_this_turn,
+                                client_id, session_id, booking_state.get("phase"),
                             )
                         except Exception as e:
                             logger.error(f"[{client_id}] GPT escalation failed (SC2 question): {e}")
@@ -1905,9 +2008,10 @@ async def chat(
                     # QUESTION(schedule) — direct field lookup via client.schedule, same
                     # helper ASK_DAY_WITH_SCHEDULE already uses. Zero GPT.
                     _summary = _build_schedule_summary(client.schedule, language == "en")
+                    _sino_phone = (client.contact or {}).get("phone", "")
                     _answer = (
                         get_message("SCHEDULE_INFO", _cls_lang).format(schedule_summary=_summary)
-                        if _summary else get_message("SCHEDULE_INFO_NO_DATA", _cls_lang)
+                        if _summary else get_message("SCHEDULE_INFO_NO_DATA", _cls_lang).format(phone=_sino_phone)
                     )
                     _field_q = _cls_field_prompt()
                     _q_reply = f"{_answer} {_field_q}" if _field_q else _answer
@@ -1926,6 +2030,7 @@ async def chat(
                     # regardless of whether the GPT call below succeeds or fails.
                     _q_system_prompt = ai_service.build_system_prompt(
                         client, booking_state, available_days, answering_question=True,
+                        is_first_turn=not chat_history,
                     )
                     _q_messages = [{"role": "system", "content": _q_system_prompt}]
                     for m in chat_history[-20:]:
@@ -1937,6 +2042,10 @@ async def chat(
                             max_tokens=client.token_limit,
                             client_id=client_id,
                             language=language,
+                        )
+                        _q_answer = _apply_confirmation_guard(
+                            _q_answer, language, _appointment_created_this_turn,
+                            client_id, session_id, booking_state.get("phase"),
                         )
                     except Exception as e:
                         logger.error(f"[{client_id}] GPT escalation failed (turn classification QUESTION): {e}")
@@ -2026,6 +2135,11 @@ async def chat(
             client_id=client_id,
             language=language
         )
+        if "error" not in metadata:
+            ai_response = _apply_confirmation_guard(
+                ai_response, language, _appointment_created_this_turn,
+                client_id, session_id, booking_state.get("phase"),
+            )
 
         if is_professional:
             _diag(f"[GPT RESPONSE] {ai_response[:300]}")
@@ -2076,58 +2190,20 @@ async def chat(
                 else:
                     _diag(f"✅ [MATCH] GPT correctly addressed field '{_expected_field}'")
 
-            # FIX A: False confirmation blocker
-            # If GPT says confirmation-sounding words WITHOUT [PROGRAMARE:] tag in scheduling OR
-            # collecting phase, it's a hallucinated confirmation — replace with the correct response.
-            if booking_state.get("phase") in ("scheduling", "collecting") and "[PROGRAMARE:" not in ai_response:
-                _false_confirm_words = [
-                    "confirmat", "programat", "te așteptăm", "te asteptam",
-                    "am programat", "am înregistrat", "am inregistrat",
-                    "confirmed", "booked", "scheduled", "we'll see you", "see you",
-                    "programarea ta", "programarea e", "programarea este",
-                ]
-                if any(w in ai_response.lower() for w in _false_confirm_words):
-                    logger.warning(f"[booking] FALSE CONFIRMATION BLOCKED (phase={booking_state.get('phase')}): {ai_response[:120]}")
-                    _diag(f"⚠️ [FIX A] False confirmation intercepted — replacing response")
-                    _svc = booking_state.get("service", "")
-                    _dn = booking_state.get("day_name", "")
-                    _tv = booking_state.get("time", "")
-                    _nm = booking_state.get("name", "")
-                    _em = booking_state.get("email", "")
-                    if booking_state.get("phase") == "scheduling":
-                        if language == "en":
-                            ai_response = (
-                                f"Just to confirm: {_svc} on {_dn} at {_tv} for {_nm} ({_em}). "
-                                f"Is everything correct? (yes/no)"
-                            )
-                        else:
-                            ai_response = (
-                                f"Să confirm: {_svc} pe {_dn} la {_tv} pentru {_nm} ({_em}). "
-                                f"Este totul corect? (da/nu)"
-                            )
-                    else:
-                        # collecting phase — re-ask the next missing field
-                        _missing_fc = next(
-                            (f for f in ("service", "name", "email", "day", "time")
-                             if not booking_state.get(f)), None
-                        )
-                        _fc_fup_ro = {
-                            "service": "Ce serviciu dorești să programezi?",
-                            "name": "Cum te cheamă?",
-                            "email": "Care este adresa ta de email?",
-                            "day": "Ce zi preferi?",
-                            "time": f"La ce oră pe {_dn}?",
-                        }
-                        _fc_fup_en = {
-                            "service": "What service would you like to book?",
-                            "name": "What's your name?",
-                            "email": "What's your email address?",
-                            "day": "Which day do you prefer?",
-                            "time": f"What time on {_dn}?",
-                        }
-                        ai_response = (_fc_fup_en if language == "en" else _fc_fup_ro).get(
-                            _missing_fc, "Să continuăm cu programarea!"
-                        )
+            # D53 (FIX-A): the old "FIX A: False confirmation blocker" that
+            # used to live here was removed — it only ever ran when
+            # booking_state.get("phase") was "scheduling"/"collecting",
+            # never "idle", which is exactly the phase the real
+            # manual-testing transcript this session fixes stayed in (see
+            # D53). It also used "[PROGRAMARE:" not in ai_response as its
+            # "was this real" signal — a text inference, not a fact. Two
+            # mechanisms for the same job, one of which silently never ran,
+            # is how the idle-phase gap went unnoticed. Replaced by
+            # _apply_confirmation_guard() above, called unconditionally
+            # right after every ai_service.chat() return (all three call
+            # sites in this file), keyed on the real
+            # _appointment_created_this_turn fact instead of phase or tag
+            # presence.
 
         if "error" in metadata:
             return ChatResponse(

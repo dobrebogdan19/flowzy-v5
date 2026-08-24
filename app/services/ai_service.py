@@ -17,6 +17,7 @@ from app.models import Client
 from app.config import get_settings
 from app.messages import get_message
 from app.utils.logger import get_logger
+from app.utils.text import capitalize_name
 
 logger = get_logger(__name__)
 settings = get_settings()
@@ -1236,7 +1237,7 @@ def build_final_confirmation_message(
         service=booking_state.get("service", ""),
         day=day_phrase,
         time=booking_state.get("time", ""),
-        name=booking_state.get("name", ""),
+        name=capitalize_name(booking_state.get("name", "")),
     )
     email_line = get_message("FINAL_CONFIRMATION_EMAIL_LINE", language).format(
         email=booking_state.get("email", "")
@@ -1275,7 +1276,7 @@ def generate_booking_message(
         day_phrase = _day_phrase_from_state(booking_state, available_days, en, capitalize=False)
         if en:
             return f"I will book {svc} on {day_phrase} at {time_val}, under {name}. Shall I confirm?"
-        return f"Vă rezerv {svc} {day_phrase} la {time_val}, pe numele {name}. Confirm?"
+        return f"Vă rezerv {svc} {day_phrase} la {time_val}, pe numele {name}. Confirmați?"
 
     if phase != "collecting":
         return ""
@@ -1283,7 +1284,7 @@ def generate_booking_message(
     _lang = "en" if en else "ro"
 
     if not booking_state.get("service"):
-        svc_str = ", ".join(service_list[:6]) if service_list else ""
+        svc_str = ", ".join(service_list) if service_list else ""
         if svc_str:
             return get_message("ASK_SERVICE", _lang).format(services=svc_str)
         return get_message("ASK_SERVICE_NO_LIST", _lang)
@@ -1767,6 +1768,59 @@ def is_professional_advice_request(message: str) -> bool:
     return any(rx.search(norm) for rx in _RECOMMENDATION_SHAPE_RE.values())
 
 
+# ─── D53 (FIX-A): booking-confirmation-language detector, output guard ─────
+# A customer message naming a service only in an unrecognised form (a
+# fragment GPT can still parse contextually, or a foreign-language word
+# against a client configured for a different one) can fall through to a
+# GPT call — and D23 already established that instructing GPT away from
+# hallucinating a confirmation is never sufficient on its own (it ignored
+# the anti-invention instruction in the real manual-testing transcript this
+# was built from). This is the last-resort net: applied to GPT's raw reply
+# at every ai_service.chat() call site in app/routers/chat.py, immediately
+# on return — never to a Python-templated FSM message. FINAL_CONFIRMATION's
+# own approved wording contains "Vă rezerv", one of the trigger phrases
+# below, so this detector must only ever be run against genuine GPT output,
+# paired with a REAL fact (an appointment actually created this turn) —
+# never against a final response string and never inferred from phase. See
+# BACKEND-DECISIONS.md D53.
+#
+# Structured the same way D42's _ADVICE_REQUEST_PHRASES is (a dict per
+# language) so a third language is a table entry later, not new logic.
+_BOOKING_CONFIRMATION_PHRASES: Dict[str, list] = {
+    "ro": [
+        "va rezerv", "am rezervat", "programarea este", "v-am programat",
+        "va asteptam la", "veti primi un email", "am notat programarea",
+    ],
+    "en": [
+        "i'll book you", "i will book you", "i'm booking you",
+        "i've booked", "i have booked",
+        "your appointment is",
+        "i've scheduled you", "i have scheduled you",
+        "we'll see you at", "we will see you at",
+        "you will receive a confirmation email", "you'll receive a confirmation email",
+        "i've noted your appointment", "i have noted your booking",
+    ],
+}
+
+
+def contains_booking_confirmation_language(text: str) -> bool:
+    """
+    True if `text` reads as GPT stating a booking has already happened.
+    Checks both languages' tables together, same convention as
+    is_professional_advice_request() above, since GPT's own reply language
+    isn't guaranteed to match the client's configured one. Deliberately
+    biased toward false positives, same reasoning as
+    is_medical_advice_request(): a missed block means a customer walking
+    away believing a phantom booking exists (D53's real transcript), not
+    just an awkward reply.
+    """
+    norm = _strip_diacritics(text)
+    for phrases in _BOOKING_CONFIRMATION_PHRASES.values():
+        if any(p in norm for p in phrases):
+            return True
+    return False
+
+
 # ─── T0.6f Wording 2: repeated-greeting detector ────────────────────────────
 # Whole-word/phrase, RO+EN together (same style as is_medical_advice_request
 # above) — used to catch a customer greeting again mid-conversation, so
@@ -2015,20 +2069,30 @@ class AIService:
             # T0.10: this call is for a mid-booking question escalation only — Python
             # already owns (and will append) the next-field prompt, so GPT must not
             # ask for it too, or the customer sees the same field asked twice.
+            # D56 (FIX-D): a real transcript showed GPT both answering the
+            # question AND re-offering to start a booking ("Vă pot ajuta cu
+            # o programare?") while one was already in progress — a
+            # different overreach than asking for the next field verbatim,
+            # so it needed its own explicit prohibition, not just "don't ask
+            # for the next field."
             if is_english:
                 return (
                     'The user asked a question mid-booking. Answer ONLY that question, '
                     'using the information given to you above. Do NOT invent dates, '
                     'prices, services or hours that are not in that information — say '
                     'you do not have it and give the contact details instead. Do NOT '
-                    'ask for the next booking field yourself, that is handled separately.'
+                    'ask for the next booking field yourself, that is handled separately. '
+                    'A booking is already in progress — do NOT offer to book an '
+                    'appointment or ask if they would like one, they already do.'
                 )
             return (
                 'Userul a pus o întrebare în timpul programării. Răspunde DOAR la acea '
                 'întrebare, folosind informațiile primite mai sus. NU inventa date, '
                 'prețuri, servicii sau ore care nu apar în acele informații — spune că '
                 'nu ai informația și oferă datele de contact. NU cere tu următorul câmp '
-                'al programării, asta e gestionat separat.'
+                'al programării, asta e gestionat separat. O programare este deja în '
+                'curs — NU oferi să faci o programare și NU întreba dacă dorește una, '
+                'deja este în proces.'
             )
 
         _today_str = date.today().strftime("%A, %d %B %Y")
@@ -2137,10 +2201,23 @@ class AIService:
         booking_state: Optional[dict] = None,
         available_days: Optional[List[dict]] = None,
         answering_question: bool = False,
+        is_first_turn: bool = True,
     ) -> str:
         """
         Build a SHORT system prompt. Python handles all booking state logic.
         The model only knows what to say for the current step.
+
+        D56 (FIX-D): `is_first_turn` — real transcripts showed GPT re-greeting
+        and re-introducing itself at messages 3, 5, 7 of the same
+        conversation, and using its "max 2 emoji" allowance on every reply,
+        not just the opening. The prompt used to hand GPT the literal
+        greeting template text and a generic "don't introduce yourself
+        again" reminder on every turn regardless of position, with nothing
+        derived from chat_history to make either instruction turn-aware.
+        Callers pass `is_first_turn=not chat_history` (chat_history is
+        already in scope at every call site). Defaults to True so a caller
+        that doesn't pass it (existing tests included) keeps today's
+        first-turn behavior unchanged.
         """
         biz = client.business_name
         bot = client.bot_name
@@ -2198,6 +2275,41 @@ class AIService:
         else:
             greeting = f"Bună ziua! Sunt {bot}, asistentul virtual al {biz}. Cu ce vă pot ajuta?"
 
+        # D56 (FIX-D): emoji allowance and the greeting instruction are both
+        # turn-position-dependent. On the first turn, behave exactly as
+        # before (up to 2 emoji allowed; the literal greeting template is
+        # handed to GPT for the case where the customer's own opening
+        # message is itself a greeting). On any later turn, GPT is not shown
+        # the greeting text at all (nothing left to copy from) and gets an
+        # explicit, unconditional instruction not to greet or introduce
+        # itself again — stronger than the old static "don't introduce
+        # yourself again" line, which was present on every turn already and
+        # evidently wasn't enough on its own.
+        if is_first_turn:
+            emoji_rule_en = "max 2 emoji"
+            emoji_rule_ro = "maxim 2 emoji"
+            greeting_block_en = (
+                'Greetings (hi, hello, hey, good morning, good afternoon): respond warmly and ask how you can help. '
+                'Do NOT use the off-topic message for greetings.\n'
+                f'Greetings template: "{greeting}"\n'
+            )
+            greeting_block_ro = (
+                'Salutări (bună, salut, hey, hello, hi, bună ziua): răspunde prietenos și întreabă cu ce poți ajuta. '
+                'NU folosi mesajul off-topic pentru salutări.\n'
+                f'Template salutare: "{greeting}"\n'
+            )
+        else:
+            emoji_rule_en = "no emoji"
+            emoji_rule_ro = "fără emoji"
+            greeting_block_en = (
+                'The conversation is already in progress — this is NOT the first message. '
+                'Do NOT greet the customer again and do NOT introduce yourself again, no matter what they write.\n'
+            )
+            greeting_block_ro = (
+                'Conversația este deja în desfășurare — acesta NU este primul mesaj. '
+                'NU saluta din nou și NU te prezenta din nou, indiferent ce scrie clientul.\n'
+            )
+
         # Off-topic
         if offtopic_message:
             offtopic = offtopic_message.replace('{business_name}', biz)
@@ -2239,11 +2351,9 @@ class AIService:
                     f"Today: {today}\n"
                     f"{kb}\n"
                     f"The welcome message was already shown. Do NOT introduce yourself again.\n"
-                    f'Rules: short replies (2-3 sentences), max 2 emoji, no bold/italic/bullets, '
+                    f'Rules: short replies (2-3 sentences), {emoji_rule_en}, no bold/italic/bullets, '
                     f'no "system"/"database".\n'
-                    f'Greetings (hi, hello, hey, good morning, good afternoon): respond warmly and ask how you can help. '
-                    f'Do NOT use the off-topic message for greetings.\n'
-                    f'Greetings template: "{greeting}"\n'
+                    f'{greeting_block_en}'
                     f'Schedule/hours/days questions (e.g. "are you open Saturday?", "what are your hours?", "do you work on weekends?") are NOT off-topic — answer from knowledge base.\n'
                     f'Off-topic: "{offtopic}"\n'
                     f'Do NOT invent prices, services or information that is not above. If you '
@@ -2258,11 +2368,9 @@ class AIService:
                 f"Data: {today}\n"
                 f"{kb}\n"
                 f"Mesajul de bun-venit a fost deja afișat. NU te prezenta din nou.\n"
-                f"Reguli: răspunsuri scurte (2-3 propoziții), maxim 2 emoji, fără bold/italic/bullets, "
+                f"Reguli: răspunsuri scurte (2-3 propoziții), {emoji_rule_ro}, fără bold/italic/bullets, "
                 f"nu menționa \"sistem\"/\"bază de date\".\n"
-                f'Salutări (bună, salut, hey, hello, hi, bună ziua): răspunde prietenos și întreabă cu ce poți ajuta. '
-                f'NU folosi mesajul off-topic pentru salutări.\n'
-                f'Template salutare: "{greeting}"\n'
+                f'{greeting_block_ro}'
                 f'Întrebările despre program/orar/zile (ex: "ești deschis sâmbătă?", "ce program aveți?", "lucrați în weekend?", "ce orar aveți?") NU sunt off-topic — răspunde din knowledge base.\n'
                 f'Off-topic: "{offtopic}"\n'
                 f'NU inventa prețuri, servicii sau informații care nu apar mai sus. Dacă nu ai '
@@ -2287,11 +2395,9 @@ class AIService:
                 f"Today: {today}\n"
                 f"{kb}\n"
                 f"The welcome message was already shown. Do NOT introduce yourself again.\n"
-                f'Rules: short replies (2-3 sentences), max 2 emoji, no bold/italic/bullets, '
+                f'Rules: short replies (2-3 sentences), {emoji_rule_en}, no bold/italic/bullets, '
                 f'no "system"/"calendar"/"database".\n'
-                f'Greetings (hi, hello, hey, good morning, good afternoon): respond warmly and ask how you can help. '
-                f'Do NOT use the off-topic message for greetings.\n'
-                f'Greetings template: "{greeting}"\n'
+                f'{greeting_block_en}'
                 f'Schedule/hours/days questions (e.g. "are you open Saturday?", "what are your hours?", "do you work on weekends?") are NOT off-topic — answer from knowledge base.\n'
                 f'Off-topic: "{offtopic}"\n'
                 f'Cancellations: if user asks to cancel an appointment, say they must call the clinic: {phone}. Do NOT process cancellations via chat.\n'
@@ -2309,11 +2415,9 @@ class AIService:
             f"Data: {today}\n"
             f"{kb}\n"
             f"Mesajul de bun-venit a fost deja afișat. NU te prezenta din nou.\n"
-            f"Reguli: răspunsuri scurte (2-3 propoziții), maxim 2 emoji, fără bold/italic/bullets, "
+            f"Reguli: răspunsuri scurte (2-3 propoziții), {emoji_rule_ro}, fără bold/italic/bullets, "
             f"nu menționa \"sistem\"/\"calendar\"/\"bază de date\".\n"
-            f'Salutări (bună, salut, hey, hello, hi, bună ziua): răspunde prietenos și întreabă cu ce poți ajuta. '
-            f'NU folosi mesajul off-topic pentru salutări.\n'
-            f'Template salutare: "{greeting}"\n'
+            f'{greeting_block_ro}'
             f'Întrebările despre program/orar/zile (ex: "ești deschis sâmbătă?", "ce program aveți?", "lucrați în weekend?", "ce orar aveți?") NU sunt off-topic — răspunde din knowledge base.\n'
             f'Off-topic: "{offtopic}"\n'
             f'Anulări: dacă userul cere să anuleze o programare, spune că trebuie să sune la clinică: {phone}. NU procesa anulări prin chat.\n'

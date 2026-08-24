@@ -68,8 +68,8 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "en": "On {day} I have {times} available. What time works for you?",
     },
     "ASK_TIME_NO_SLOTS": {
-        "ro": "La ce oră vrei pe {day}?",
-        "en": "What time would you like on {day}?",
+        "ro": "Pentru {day} nu mai am ore libere. Vă pot propune altă zi?",
+        "en": "I don't have any free times left for {day}. Can I suggest another day?",
     },
 
     # ── Booking flow: other approved messages, LIVE at exactly one site. ──
@@ -83,8 +83,8 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "en": "That address does not look valid. Could you write it again?",
     },
     "CANCELLED_MID_FLOW": {
-        "ro": "Am înțeles! Dacă vrei o nouă programare, îmi poți spune oricând.",
-        "en": "Alright! If you'd like to make a new appointment, just let me know.",
+        "ro": "Am anulat programarea. Dacă vă răzgândiți, îmi spuneți.",
+        "en": "I've cancelled the booking. If you change your mind, just let me know.",
     },
     "AFTER_BOOKING_DEFAULT": {
         "ro": "Gata, sunteți programat la {business_name}: {service}, {day} la {time}. Confirmarea a plecat pe {email}. Dacă doriți să reprogramați sau să modificați ceva, sunați la {phone}.",
@@ -315,32 +315,36 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         ),
     },
     "SESSION_ALREADY_DONE": {
-        "ro": "Programarea ta a fost înregistrată! Pentru o nouă programare te rog să începi o conversație nouă. 😊",
-        "en": "Your appointment has been registered! For a new booking, please start a new conversation. 😊",
+        "ro": "Programarea a fost finalizată. Dacă doriți altceva, îmi spuneți.",
+        "en": "The booking has been completed. If you'd like anything else, just let me know.",
     },
     "APPOINTMENT_CREATE_EXCEPTION": {
-        "ro": "Eroare la crearea programării. Te rog încearcă din nou.",
-        "en": "Error creating appointment. Please try again.",
+        "ro": "Nu am putut finaliza programarea. Vă rugăm să sunați la {phone}.",
+        "en": "We couldn't complete the booking. Please call {phone}.",
     },
 
     # ── Booking flow: service-change mid-flow acknowledgment. No approved
-    #    equivalent — the wording table never covered this scenario. Its RO
-    #    "name" variant is the exception: T2.5 (D32) replaced its trailing
-    #    "Cum te cheamă?" with the newly-approved UNIVERSAL_NAME_ASK phrase
-    #    (one of T0.6c's original 5 "Cum te cheamă?" sites) — the EN
-    #    variant already matched and needed no change. ──
+    #    equivalent when this group was first added — the wording table
+    #    never covered this scenario. RO "name" was fixed first: T2.5 (D32)
+    #    replaced its trailing "Cum te cheamă?" with the newly-approved
+    #    UNIVERSAL_NAME_ASK phrase (one of T0.6c's original 5 "Cum te
+    #    cheamă?" sites) — the EN variant already matched and needed no
+    #    change. RO "email"/"day" were fixed later, FIX-C (Session 55, D55) —
+    #    Dobre's approved formal text, supplied directly. TIME/GENERIC remain
+    #    informal-by-omission (no "tu"/"dumneavoastră" marker either way) and
+    #    were not part of either fix. ──
 
     "SERVICE_CHANGE_ACK_NAME": {
         "ro": "Schimbăm la {service}! Cum vă numiți?",
         "en": "Switching to {service}! What's your name?",
     },
     "SERVICE_CHANGE_ACK_EMAIL": {
-        "ro": "Schimbăm la {service}! Care este email-ul tău?",
-        "en": "Switching to {service}! What's your email?",
+        "ro": "Am schimbat la {service}. Pe ce adresă de email să trimit confirmarea?",
+        "en": "Switched to {service}. What email address should I send the confirmation to?",
     },
     "SERVICE_CHANGE_ACK_DAY": {
-        "ro": "Schimbăm la {service}! Ce zi preferi?",
-        "en": "Switching to {service}! Which day do you prefer?",
+        "ro": "Am schimbat la {service}. În ce zi doriți programarea?",
+        "en": "Switched to {service}. What day would you like to book?",
     },
     "SERVICE_CHANGE_ACK_TIME": {
         "ro": "Schimbăm la {service}! La ce oră?",
@@ -460,6 +464,15 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "ro": "Ați vrut *{service}*?",
         "en": "Did you mean *{service}*?",
     },
+    # ── D53 (FIX-A): output-guard redirect. Shown instead of GPT's own reply
+    #    whenever ai_service.contains_booking_confirmation_language() fires
+    #    on genuine GPT output with no real appointment created this turn —
+    #    live via app/routers/chat.py's guard at all three ai_service.chat()
+    #    call sites. Approved wording, not a generic error message. ──
+    "BOOKING_CONFIRMATION_GUARD_REDIRECT": {
+        "ro": "Vă pot programa acum. Pentru ce serviciu doriți programare?",
+        "en": "I can book that for you. Which service would you like?",
+    },
     "INVALID_NAME": {
         "ro": "Nu am înțeles numele. Îmi puteți spune cum vă numiți?",
         "en": "I did not catch that. Could you tell me your name?",
@@ -473,8 +486,8 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "en": "We are open {schedule_summary}.",
     },
     "SCHEDULE_INFO_NO_DATA": {
-        "ro": "Nu am orarul detaliat la îndemână, dar te pot ajuta să găsești un loc liber.",
-        "en": "I don't have the detailed hours on hand, but I can help you find an open slot.",
+        "ro": "Nu am programul la îndemână. Vă rugăm să sunați la {phone}.",
+        "en": "I don't have the schedule on hand. Please call {phone}.",
     },
 
     # ── Added for T0.6d, deliberately NOT wired to any call site yet.
@@ -489,7 +502,7 @@ MESSAGES: Dict[str, Dict[str, str]] = {
         "en": "{time} is taken. The nearest available is {nearest}. Does that work?",
     },
     "FINAL_CONFIRMATION": {
-        "ro": "Vă rezerv {service} {day} la {time}, pe numele {name}. Confirm?",
+        "ro": "Vă rezerv {service} {day} la {time}, pe numele {name}. Confirmați?",
         "en": "I will book {service} on {day} at {time}, under {name}. Shall I confirm?",
     },
     # Approved by Dobre alongside FINAL_CONFIRMATION — the wording table's own

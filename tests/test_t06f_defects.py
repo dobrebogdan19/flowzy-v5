@@ -226,7 +226,10 @@ class TestDefect1QuestionNotReadAsDayChange:
         assert response.status_code == 200
         data = response.json()
         # Answered (schedule data), then the confirmation re-shown, selection intact.
-        assert "confirm?" in data["message"].lower()
+        # FIX-C (Session 55, D55): FINAL_CONFIRMATION's RO "Confirm?" was
+        # replaced with the approved "Confirmați?" — supplied copy, not a
+        # stale-test judgment call.
+        assert "confirmați?" in data["message"].lower()
 
         state = await _fetch_state(db_session, session.session_id)
         assert state["day"] == SAT_29

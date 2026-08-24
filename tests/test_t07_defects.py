@@ -384,10 +384,12 @@ class TestD5ZeroGptCallsPreserved:
         confirm_data = await _turn("10:00")
         # T0.6d rewired this site (was "Perfect! Să confirm: ... Este totul
         # corect?") to the approved FINAL_CONFIRMATION wording ("Vă rezerv
-        # ... Confirm?") — updated pin, not a weakened assertion; the new
+        # ... Confirmați?") — updated pin, not a weakened assertion; the new
         # text is this session's own approved wording table, verbatim.
+        # FIX-C (Session 55, D55): "Confirm?" → "Confirmați?", Dobre's
+        # approved fix for the odd Romanian phrasing.
         assert "vă rezerv" in confirm_data["message"].lower()
-        assert "confirm?" in confirm_data["message"].lower()
+        assert "confirmați?" in confirm_data["message"].lower()
         # Mid-scheduling email correction (Defect 3) — must also stay GPT-free.
         corrected_data = await _turn("am gresit, e ion.corect@test.ro")
         assert "ion.corect@test.ro" in corrected_data["message"]

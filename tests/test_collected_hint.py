@@ -1156,7 +1156,10 @@ class TestT06bGenerateBookingMessage:
             day="2026-03-30", day_name="LUNI 30 MARTIE", time="09:30",
         )
         msg = generate_booking_message(state, "ro", available_days=SAMPLE_DAYS)
-        assert msg == "Vă rezerv detartraj luni, 30 martie la 09:30, pe numele Ion. Confirm?"
+        # FIX-C (Session 55, D55): "Confirm?" → "Confirmați?", Dobre's
+        # approved fix, applied to this hardcoded duplicate too so it
+        # doesn't drift from FINAL_CONFIRMATION's own wording.
+        assert msg == "Vă rezerv detartraj luni, 30 martie la 09:30, pe numele Ion. Confirmați?"
 
     @pytest.mark.unit
     def test_final_confirmation_en(self):

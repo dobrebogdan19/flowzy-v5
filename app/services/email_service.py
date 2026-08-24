@@ -17,6 +17,7 @@ from app.models import Client, Appointment
 from app.config import get_settings
 from app.utils.logger import get_logger
 from app.utils.crypto import CORRUPTED_JSON_MARKER
+from app.utils.text import capitalize_name
 
 logger = get_logger(__name__)
 settings = get_settings()
@@ -81,7 +82,7 @@ class EmailService:
         if template_body:
             try:
                 return template_body.format(
-                    client_name=appointment_data.get('customer_name', ''),
+                    client_name=capitalize_name(appointment_data.get('customer_name', '')),
                     date=appointment_data.get('date', ''),
                     time=appointment_data.get('time', ''),
                     service=appointment_data.get('service', ''),
@@ -93,7 +94,7 @@ class EmailService:
                 logger.warning(f"Template error: missing key {e}")
         
         # Default template
-        return f"""Bună ziua {appointment_data.get('customer_name', '')},
+        return f"""Bună ziua {capitalize_name(appointment_data.get('customer_name', ''))},
 
 Programarea dumneavoastră a fost confirmată!
 

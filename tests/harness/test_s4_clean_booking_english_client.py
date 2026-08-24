@@ -66,7 +66,12 @@ async def test_s4_clean_five_field_booking_english_client(
 
     # ── Turn 1: booking intent -> ASK_SERVICE ──
     t1 = await convo.send("I'd like an appointment")
-    services = list(demo_professional_en_client.service_durations.keys())[:6]
+    # FIX-C (Session 55, D55): ASK_SERVICE used to truncate to the first six
+    # services (`service_list[:6]` in ai_service.py) - fixed to show all of
+    # them (a real transcript had a customer ask for a service outside the
+    # first six, five times, and never get it because the bot's own list
+    # never offered it). No `[:6]` here anymore, to match.
+    services = list(demo_professional_en_client.service_durations.keys())
     assert t1.message == get_message("ASK_SERVICE", "en").format(services=", ".join(services)), convo
     _assert_no_romanian(t1.message, convo)
     state = await convo.booking_state(db_session)

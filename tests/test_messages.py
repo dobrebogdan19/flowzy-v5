@@ -57,22 +57,24 @@ class TestT06cByteIdenticalRewire:
 
     @pytest.mark.unit
     def test_session_already_done(self):
+        # FIX-C (Session 55, D55): replaced with Dobre's approved formal
+        # text — supplied copy, not a stale-test judgment call.
         assert get_message("SESSION_ALREADY_DONE", "ro") == (
-            "Programarea ta a fost înregistrată! Pentru o nouă programare "
-            "te rog să începi o conversație nouă. 😊"
+            "Programarea a fost finalizată. Dacă doriți altceva, îmi spuneți."
         )
         assert get_message("SESSION_ALREADY_DONE", "en") == (
-            "Your appointment has been registered! For a new booking, "
-            "please start a new conversation. 😊"
+            "The booking has been completed. If you'd like anything else, just let me know."
         )
 
     @pytest.mark.unit
     def test_cancelled_mid_flow(self):
+        # FIX-C (Session 55, D55): replaced with Dobre's approved formal
+        # text — supplied copy, not a stale-test judgment call.
         assert get_message("CANCELLED_MID_FLOW", "ro") == (
-            "Am înțeles! Dacă vrei o nouă programare, îmi poți spune oricând."
+            "Am anulat programarea. Dacă vă răzgândiți, îmi spuneți."
         )
         assert get_message("CANCELLED_MID_FLOW", "en") == (
-            "Alright! If you'd like to make a new appointment, just let me know."
+            "I've cancelled the booking. If you change your mind, just let me know."
         )
 
     @pytest.mark.unit
@@ -83,11 +85,14 @@ class TestT06cByteIdenticalRewire:
         # reachable and therefore in scope for T2.5's "route the reachable
         # ones through the new key" instruction. The EN variant already
         # matched the approved wording and is unchanged.
+        # FIX-C (Session 55, D55): EMAIL and DAY variants replaced with
+        # Dobre's approved formal text — supplied copy, not a stale-test
+        # judgment call.
         svc = "albire profesionala"
         assert get_message("SERVICE_CHANGE_ACK_NAME", "ro").format(service=svc) == f"Schimbăm la {svc}! Cum vă numiți?"
         assert get_message("SERVICE_CHANGE_ACK_NAME", "en").format(service=svc) == f"Switching to {svc}! What's your name?"
-        assert get_message("SERVICE_CHANGE_ACK_EMAIL", "ro").format(service=svc) == f"Schimbăm la {svc}! Care este email-ul tău?"
-        assert get_message("SERVICE_CHANGE_ACK_DAY", "ro").format(service=svc) == f"Schimbăm la {svc}! Ce zi preferi?"
+        assert get_message("SERVICE_CHANGE_ACK_EMAIL", "ro").format(service=svc) == f"Am schimbat la {svc}. Pe ce adresă de email să trimit confirmarea?"
+        assert get_message("SERVICE_CHANGE_ACK_DAY", "ro").format(service=svc) == f"Am schimbat la {svc}. În ce zi doriți programarea?"
         assert get_message("SERVICE_CHANGE_ACK_TIME", "ro").format(service=svc) == f"Schimbăm la {svc}! La ce oră?"
         assert get_message("SERVICE_CHANGE_ACK_GENERIC", "ro").format(service=svc) == f"Schimbăm la {svc}!"
         assert get_message("SERVICE_CHANGE_ACK_GENERIC", "en").format(service=svc) == f"Switching to {svc}!"
@@ -111,8 +116,17 @@ class TestT06cByteIdenticalRewire:
 
     @pytest.mark.unit
     def test_appointment_create_exception_message(self):
-        assert get_message("APPOINTMENT_CREATE_EXCEPTION", "ro") == "Eroare la crearea programării. Te rog încearcă din nou."
-        assert get_message("APPOINTMENT_CREATE_EXCEPTION", "en") == "Error creating appointment. Please try again."
+        # FIX-C (Session 55, D55 addendum): replaced with Dobre's approved
+        # formal text once the call site (chat.py:1157) was wired to format
+        # its new {phone} placeholder — supplied copy, not a stale-test
+        # judgment call.
+        phone = "0700000000"
+        assert get_message("APPOINTMENT_CREATE_EXCEPTION", "ro").format(phone=phone) == (
+            f"Nu am putut finaliza programarea. Vă rugăm să sunați la {phone}."
+        )
+        assert get_message("APPOINTMENT_CREATE_EXCEPTION", "en").format(phone=phone) == (
+            f"We couldn't complete the booking. Please call {phone}."
+        )
 
     @pytest.mark.unit
     def test_after_booking_default(self):

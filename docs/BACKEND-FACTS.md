@@ -323,3 +323,71 @@ encryption key. Proven directly by
 `tests/test_t08_credential_encryption.py::TestNoKeyMaterialInLogs`, which
 asserts a real secret and the real key are absent from `caplog` across an
 encrypt/decrypt/failure cycle.
+
+---
+
+## 9. Manual testing environment (local, PREP task, Session 49)
+
+Reproducibility record only — not a data-inventory fact for the legal
+text. How to bring the local Postgres manual-testing environment back up
+without re-deriving it.
+
+**Postgres.** Container `flowzy-pg` (Postgres 16), host port **5433** (not
+5432 — see §7/T0.8). Database `flowzy_manual`, deliberately separate from
+`flowzy_test` (the harness's database) so a test run can never touch what
+a person is looking at by hand. User/password are the container's fixed
+local dev credentials (`flowzy`/`flowzy` — not a secret, same container
+T0.8 already documented). Connection string shape:
+`postgresql+asyncpg://flowzy:flowzy@localhost:5433/flowzy_manual`.
+Migration chain: `alembic upgrade head` reaches
+`012_encrypt_client_credentials`.
+
+**Required env vars beyond `DATABASE_URL`:** `CREDENTIAL_ENCRYPTION_KEY`
+(T8, D50) — the app will not boot without a valid Fernet key here, on any
+database. Generate with `python -c "from cryptography.fernet import
+Fernet; print(Fernet.generate_key().decode())"`. Value lives in the local
+`.env` only, not reproduced in any doc.
+
+**Start command (port 8002 as of Session 53 — see below):**
+```
+$env:DATABASE_URL = "postgresql+asyncpg://flowzy:flowzy@localhost:5433/flowzy_manual"
+$env:CREDENTIAL_ENCRYPTION_KEY = "<value from local .env>"
+python -m uvicorn main:app --reload --host 127.0.0.1 --port 8002
+```
+Run from the repository root (`flowzy-v5`) — if the working directory is
+wrong (e.g. a shell still sitting in `system32`), `main` fails to import.
+`--reload` is not optional for manual testing — without it the server
+keeps serving old code from memory after an edit.
+
+**Port 8001 is unusable, do not use it.** Session 52 found the live
+process answering it was serving pre-Session-51 logic despite four clean
+restarts; Session 53 found `netstat` reports six LISTENING entries on
+8001 whose owning PIDs do not exist under any enumeration tool
+(`Get-CimInstance`, `Get-Process`, `taskkill` all report "not found") —
+orphaned kernel socket-table entries, not real processes, and Windows
+still refuses new binds to the port because of them. Not fixed (would
+need a reboot, which Dobre has declined) — worked around by moving to
+**8002** instead. If 8002 is ever unavailable, try 8003, then 8080 (8080
+was already occupied by unrelated `http.server` instances from other
+sessions as of Session 53 — check with `netstat` before assuming any
+port is free).
+
+**Client under test:** `demo_professional_ro` only (DentPlus Clinic,
+dental, plan `professional`, language `ro`). Widget URL:
+`http://127.0.0.1:8002/demo/demo_professional_ro` (verified 200,
+per T4's public-route inventory; path unchanged, only the port moved).
+
+**Calendar/email, as of this session:** no `google_token` — availability
+checks are unavailable, T6.5's fallback message applies, and any of the 27
+manual scenarios past the day/time ask cannot be completed without
+connecting a real Google account (not done here, per the task's own
+instruction not to fabricate one). `email_config` for this client has
+blank SMTP credentials, so confirmation emails fall back to the global
+`SMTP_USER`/`SMTP_PASS` in `.env` (a real Gmail account) — emails sent
+during manual testing of this client are real sends, not a no-op.
+
+**Known local quirk:** `logs/flowzy.log` can get stuck at its 10MB
+`RotatingFileHandler` cap with rotation permanently failing (`WinError
+32`, cause not identified — see Session 49's log entry). If new requests
+stop appearing in it, that's the symptom; clearing/archiving the file is
+the workaround, not a code fix.

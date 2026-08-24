@@ -130,7 +130,15 @@ async def test_genuinely_no_slots_stays_distinct_from_unavailable(
     assert t.message == expected, convo
     assert t.message != _expected_cannot_verify(sample_client), convo
     assert (sample_client.contact or {}).get("phone", "") not in t.message, convo
-    assert "La ce oră" in t.message or "What time" in t.message, convo
+    # FIX-C (Session 55, D55): Dobre's approved ASK_TIME_NO_SLOTS rewrite no
+    # longer asks "what time" at all - it apologizes for the day being full
+    # and offers to suggest another one instead. The old "La ce oră"/"What
+    # time" substring check is stale under the new wording; the exact-match
+    # assertion above (byte-identical to get_message()) already proves this
+    # is genuinely ASK_TIME_NO_SLOTS, so this line now checks the new
+    # wording's own distinguishing content instead of re-deriving the same
+    # proof a second way.
+    assert "nu mai am ore libere" in t.message or "don't have any free times" in t.message, convo
 
     state = await convo.booking_state(db_session)
     assert state["day"] == "2026-08-25", convo

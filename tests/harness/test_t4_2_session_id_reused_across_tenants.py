@@ -51,8 +51,10 @@ async def test_tenant_a_session_id_replayed_against_tenant_b_gets_fresh_session(
     assert turn.session_id != session_id_a, convo_b
     assert MARKER_A not in turn.message, convo_b
     assert MARKER_A not in str(turn.data), convo_b
+    # FIX-C (Session 55, D55): ASK_SERVICE no longer truncates to six -
+    # matches test_s4's own update.
     assert turn.message == get_message("ASK_SERVICE", "en").format(
-        services=", ".join(list(demo_professional_en_client.service_durations.keys())[:6])
+        services=", ".join(list(demo_professional_en_client.service_durations.keys()))
     ), convo_b
 
     state_b = await convo_b.booking_state(db_session)
